@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>VamPerf.PluginTrust</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Path to the DEV copy of VaM. Override with: dotnet build -p:VamPath="C:\VaM" -->
+    <VamPath Condition="'$(VamPath)' == ''">C:\VaM</VamPath>
+    <ManagedDir>$(VamPath)\VaM_Data\Managed</ManagedDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Core" Version="5.4.21" PrivateAssets="all" IncludeAssets="compile" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Unity + game assemblies straight from the user's own install. Not copied, not shipped. -->
+    <Reference Include="$(ManagedDir)\UnityEngine*.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\Assembly-CSharp.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the shared compatibility check (vanilla hash + signature-checked patches) -->
+    <Compile Include="..\VamPerf.PackageIndex\Compat.cs" Link="Compat.cs" />
+  </ItemGroup>
+
+  <!-- After build: copy our DLL into the dev install's BepInEx plugins folder (-p:NoDeploy=true to skip) -->
+  <Target Name="DeployToVam" AfterTargets="Build" Condition="Exists('$(VamPath)\BepInEx\plugins') And '$(NoDeploy)' != 'true'">
+    <MakeDir Directories="$(VamPath)\BepInEx\plugins\VamPerf" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(VamPath)\BepInEx\plugins\VamPerf" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) to $(VamPath)\BepInEx\plugins\VamPerf" />
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\ModuleStatus.cs" Link="ModuleStatus.cs" />
+  </ItemGroup>
+</Project>

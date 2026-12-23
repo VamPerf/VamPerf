@@ -1,0 +1,12 @@
+VamPerf's starter HDRIs for RealismStack's environment light (Environment = HDRI Studio / Sunset / Indoor warm / Overcast /
+Night). All from Poly Haven (https://polyhaven.com), license CC0 (public domain); downloaded as the 2K .hdr files,
+checked against Poly Haven's published size and MD5, renamed only.
+
+Studio.hdr        "Studio Small 08"           by Sergej Majboroda             https://polyhaven.com/a/studio_small_08
+Sunset.hdr        "Lilienstein"               by Andreas Mischok              https://polyhaven.com/a/lilienstein
+Indoor warm.hdr   "Pine Attic"                by Sergej Majboroda             https://polyhaven.com/a/pine_attic
+Overcast.hdr      "Overcast Soil (Pure Sky)"  by Jarod Guest, Sergej Majboroda https://polyhaven.com/a/overcast_soil_puresky
+Night.hdr         "Moonless Golf"             by Greg Zaal                    https://polyhaven.com/a/moonless_golf
+
+Your own HDRIs: put .hdr files (Radiance RGBE, equirectangular) in Custom\Images\HDRI and pick them with
+Environment = HDRI file and [Environment] Hdri.

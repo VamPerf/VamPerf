@@ -1,0 +1,9 @@
+<Project>
+  <!-- Same output on every PC: no local folder names, debug paths or commit ids inside the built DLLs -->
+  <PropertyGroup>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/VamPerf/</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+</Project>

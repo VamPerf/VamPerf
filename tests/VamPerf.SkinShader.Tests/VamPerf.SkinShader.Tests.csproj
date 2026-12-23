@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unit tests for the SkinShader plugin's Unity-free logic: the source files are compiled in directly (no NuGet). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\VamPerf.SkinShader\SliderStore.cs" Link="SliderStore.cs" />
+    <Compile Include="..\..\src\VamPerf.SkinShader\SkinPresets.cs" Link="SkinPresets.cs" />
+    <Compile Include="..\..\src\VamPerf.SkinShader\SkinLiveModel.cs" Link="SkinLiveModel.cs" />
+    <Compile Include="..\..\src\VamPerf.SkinShader\ClothRules.cs" Link="ClothRules.cs" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unit tests for the LoadScreen plugin's Unity-free logic: the source files are compiled in directly (no NuGet). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\VamPerf.SmartLoading\LoadingModel.cs" Link="LoadingModel.cs" />
+    <Compile Include="..\..\src\VamPerf.SmartLoading\OverlayShared.cs" Link="OverlayShared.cs" />
+    <Compile Include="..\..\src\VamPerf.SmartLoading\PngWriter.cs" Link="PngWriter.cs" />
+  </ItemGroup>
+</Project>

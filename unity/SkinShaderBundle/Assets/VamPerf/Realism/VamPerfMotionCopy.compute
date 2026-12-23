@@ -1,0 +1,14 @@
+// Motion vectors: this frame's positions of a buffer-drawn mesh become next frame's "before"
+#pragma kernel Copy
+StructuredBuffer<float3> _Src;
+RWStructuredBuffer<float3> _Dst;
+uint _Count;
+[numthreads(64, 1, 1)]
+void Copy(uint3 id : SV_DispatchThreadID) { if (id.x < _Count) _Dst[id.x] = _Src[id.x]; }
+
+// simulated hair (GPUTools' TessRenderParticle, 56 bytes): only the position is kept
+#pragma kernel CopyHair
+struct TessP { float3 pos; float3 vel; float3 lightCenter; float3 color; float interp; int root; };
+StructuredBuffer<TessP> _SrcHair;
+[numthreads(64, 1, 1)]
+void CopyHair(uint3 id : SV_DispatchThreadID) { if (id.x < _Count) _Dst[id.x] = _SrcHair[id.x].pos; }

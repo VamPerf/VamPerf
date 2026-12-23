@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SmartLoading's desktop loading screen: its own process, so it keeps animating while VaM is frozen in a load.
+       .NET Framework 4.8 (part of Windows 10/11) + WPF. Started and fed by the SmartLoading plugin (state file). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>VamPerf.LoadingOverlay</AssemblyName>
+    <RootNamespace>VamPerf.LoadingOverlay</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\VamPerf.SmartLoading\OverlayShared.cs" Link="OverlayShared.cs" />
+    <None Include="..\..\assets\fonts\BebasNeue-Regular.ttf" Link="BebasNeue-Regular.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\assets\fonts\OFL.txt" Link="BebasNeue-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

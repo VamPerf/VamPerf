@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Unit tests for RealismStack's Unity-free logic: the source file is compiled in directly (no NuGet). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\VamPerf.RealismStack\RealismLogic.cs" Link="RealismLogic.cs" />
+    <Compile Include="..\..\src\VamPerf.RealismStack\HdrImage.cs" Link="HdrImage.cs" />
+  </ItemGroup>
+</Project>

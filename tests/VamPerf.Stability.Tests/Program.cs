@@ -1,0 +1,234 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using VamPerf.Stability;
+
+// Tiny test runner (no packages): each test throws on failure; exit code = number of failures.
+internal static class Program
+{
+    private static readonly List<KeyValuePair<string, Action>> Tests = new List<KeyValuePair<string, Action>>();
+    private static void Test(string name, Action body) { Tests.Add(new KeyValuePair<string, Action>(name, body)); }
+    private static void Eq(object expected, object actual, string what)
+    {
+        if (!Equals(expected, actual)) throw new Exception(what + ": expected " + expected + ", got " + actual);
+    }
+    private static PackageRef Ref(string id)
+    {
+        var d = new Dictionary<string, PackageRef>();
+        PackageRefs.Add(d, id + ":/Custom/x.vam");
+        foreach (var r in d.Values) return r;
+        throw new Exception("not parsed: " + id);
+    }
+
+    private static int Main()
+    {
+        Test("Parse_PackagePaths", () =>
+        {
+            string g, s;
+            Eq(true, PackageRefs.TryParse("Author.TestScene.1:/Saves/scene/Author/TestScene.json", out g, out s), "exact");
+            Eq("Author.TestScene", g, "group"); Eq("1", s, "spec");
+            Eq(true, PackageRefs.TryParse("A B.My-Pack_2.latest:/Custom/Hair/x.vam", out g, out s), "latest");
+            Eq("A B.My-Pack_2", g, "group with space"); Eq("latest", s, "spec latest");
+            Eq(true, PackageRefs.TryParse("a.b.min12:/x", out g, out s), "min"); Eq("min12", s, "spec min");
+        });
+        Test("Parse_IgnoresOtherValues", () =>
+        {
+            string g, s;
+            foreach (string v in new[] { "", null, "SELF:/Custom/x.vam", "Custom/Clothing/a.b.1/x.vam", "C:/Games/a.b.1/x", "http://a.b.1:/x",
+                                         "a.b.1", "a.b.c:/x", "a.1:/x", "0.5", "a.b.1:x", "Saves/scene/a.b.1:/x", "a.b.c.1:/x" })
+                Eq(false, PackageRefs.TryParse(v, out g, out s), "value '" + v + "'");
+        });
+        Test("Add_CountsPerPackageAndKeepsFirstExample", () =>
+        {
+            var d = new Dictionary<string, PackageRef>();
+            PackageRefs.Add(d, "a.b.1:/Custom/one.vam");
+            PackageRefs.Add(d, "a.b.1:/Custom/two.vam");
+            PackageRefs.Add(d, "a.b.latest:/Custom/three.vam");
+            PackageRefs.Add(d, "plain text");
+            Eq(2, d.Count, "packages"); Eq(2, d["a.b.1"].Count, "count"); Eq("a.b.1:/Custom/one.vam", d["a.b.1"].Example, "example");
+        });
+        Test("Resolve_Exact", () =>
+        {
+            var r = Ref("a.b.3"); PackageRefs.Resolve(r, new[] { 1, 3 }, new[] { 1, 3 }); Eq(RefState.Ok, r.State, "installed"); Eq(3, r.ResolvedVersion, "version");
+            r = Ref("a.b.2"); PackageRefs.Resolve(r, new[] { 1, 3 }, new[] { 1, 3 }); Eq(RefState.Substituted, r.State, "other version"); Eq(3, r.ResolvedVersion, "newest enabled");
+            r = Ref("a.b.3"); PackageRefs.Resolve(r, new[] { 1, 3 }, new[] { 1 }); Eq(RefState.Substituted, r.State, "exact one disabled"); Eq(1, r.ResolvedVersion, "newest enabled is 1");
+            r = Ref("a.b.3"); PackageRefs.Resolve(r, new[] { 1, 3 }, new int[0]); Eq(RefState.Disabled, r.State, "all disabled");
+            r = Ref("a.b.3"); PackageRefs.Resolve(r, null, null); Eq(RefState.Missing, r.State, "not installed");
+        });
+        Test("Resolve_Latest", () =>
+        {
+            var r = Ref("a.b.latest"); PackageRefs.Resolve(r, new[] { 1, 3 }, new[] { 1 }); Eq(RefState.Ok, r.State, "enabled one"); Eq(1, r.ResolvedVersion, "newest ENABLED");
+            r = Ref("a.b.latest"); PackageRefs.Resolve(r, new[] { 1 }, new int[0]); Eq(RefState.Disabled, r.State, "disabled");
+            r = Ref("a.b.latest"); PackageRefs.Resolve(r, new int[0], new int[0]); Eq(RefState.Missing, r.State, "missing");
+        });
+        Test("Resolve_Min", () =>
+        {
+            var r = Ref("a.b.min2"); PackageRefs.Resolve(r, new[] { 1, 3, 5 }, new[] { 1, 3, 5 }); Eq(RefState.Ok, r.State, "ok"); Eq(3, r.ResolvedVersion, "lowest version >= 2");
+            r = Ref("a.b.min6"); PackageRefs.Resolve(r, new[] { 1, 3, 5 }, new[] { 1, 3, 5 }); Eq(RefState.Missing, r.State, "all too old");
+            r = Ref("a.b.min2"); PackageRefs.Resolve(r, new[] { 3 }, new int[0]); Eq(RefState.Disabled, r.State, "disabled");
+            r = Ref("a.b.min5"); PackageRefs.Resolve(r, new[] { 1, 7 }, new[] { 1 }); Eq(RefState.Disabled, r.State, "new enough version is there but switched off");
+            r = Ref("a.b.min5"); PackageRefs.Resolve(r, new[] { 1, 3 }, new int[0]); Eq(RefState.Missing, r.State, "all disabled AND all too old = missing");
+            r = Ref("a.b.min2"); PackageRefs.Resolve(r, null, null); Eq(RefState.Missing, r.State, "missing");
+        });
+        Test("Resolve_HugeNumbersDoNotThrow", () =>
+        {
+            var r = Ref("a.b.99999999999999999999"); PackageRefs.Resolve(r, new[] { 1 }, new[] { 1 }); Eq(RefState.Substituted, r.State, "exact"); Eq(1, r.ResolvedVersion, "newest enabled");
+            r = Ref("a.b.99999999999999999999"); PackageRefs.Resolve(r, null, null); Eq(RefState.Missing, r.State, "exact, nothing installed");
+            r = Ref("a.b.min99999999999999999999"); PackageRefs.Resolve(r, new[] { 1 }, new[] { 1 }); Eq(RefState.Missing, r.State, "min");
+        });
+        Test("Report_MissingFirst_OkLeftOut", () =>
+        {
+            var d = new Dictionary<string, PackageRef>();
+            foreach (string v in new[] { "ok.pkg.1:/a", "sub.pkg.2:/a", "gone.pkg.1:/a", "gone.pkg.1:/b", "off.pkg.latest:/a", "old.pkg.min9:/a" }) PackageRefs.Add(d, v);
+            PackageRefs.Resolve(d["ok.pkg.1"], new[] { 1 }, new[] { 1 });
+            PackageRefs.Resolve(d["sub.pkg.2"], new[] { 5 }, new[] { 5 });
+            PackageRefs.Resolve(d["gone.pkg.1"], null, null);
+            PackageRefs.Resolve(d["off.pkg.latest"], new[] { 1 }, new int[0]);
+            PackageRefs.Resolve(d["old.pkg.min9"], new[] { 1 }, new[] { 1 });
+            int m, off, sub;
+            var lines = PackageRefs.Report(d.Values, out m, out off, out sub);
+            Eq(2, m, "missing"); Eq(1, off, "disabled"); Eq(1, sub, "substituted"); Eq(4, lines.Count, "lines");
+            Eq(true, lines[0].StartsWith("gone.pkg.1  MISSING  (2 references, e.g. gone.pkg.1:/a)"), "first line: " + lines[0]);
+            Eq(true, lines[1].StartsWith("old.pkg.min9  MISSING (needs version 9 or newer)"), "second line: " + lines[1]);
+            Eq(true, lines[2].StartsWith("off.pkg.latest  DISABLED"), "third line: " + lines[2]);
+            Eq(true, lines[3].StartsWith("sub.pkg.2  other version used: sub.pkg.5  (1 reference, "), "fourth line: " + lines[3]);
+        });
+        Test("Explosion_NeedsTwoStepsInARow", () =>
+        {
+            var w = new ExplosionWatch();
+            Eq(false, w.Step(0.00f, true, false), "first fast step");
+            Eq(false, w.Step(0.01f, false, false), "calm again");
+            Eq(false, w.Step(0.02f, true, false), "fast once more: count started over");
+            Eq(true, w.Step(0.03f, true, false), "second fast step in a row");
+            Eq(1, w.Resets, "resets");
+        });
+        Test("Explosion_NotANumberAtOnce_ThenCooldown", () =>
+        {
+            var w = new ExplosionWatch();
+            Eq(true, w.Step(1f, false, true), "NaN resets at once");
+            Eq(false, w.Step(1.5f, true, true), "inside the cooldown");
+            Eq(false, w.Step(2.9f, true, false), "still inside");
+            Eq(false, w.Step(3.1f, true, false), "after the cooldown: first step");
+            Eq(true, w.Step(3.2f, true, false), "second step");
+        });
+        Test("Explosion_GivesUpAfterThreeResetsInTheWindow", () =>
+        {
+            var w = new ExplosionWatch();
+            Eq(true, w.Step(0f, false, true), "1"); Eq(true, w.Step(3f, false, true), "2"); Eq(true, w.Step(6f, false, true), "3");
+            Eq(false, w.Step(9f, false, true), "4th within 15 s: give up"); Eq(true, w.GaveUp, "gave up");
+            Eq(false, w.Step(30f, false, true), "paused for 30 s");
+            Eq(true, w.Step(39.5f, false, true), "watching again"); Eq(false, w.GaveUp, "flag cleared");
+        });
+        Test("Explosion_OldResetsLeaveTheWindow", () =>
+        {
+            var w = new ExplosionWatch();
+            Eq(true, w.Step(0f, false, true), "1"); Eq(true, w.Step(10f, false, true), "2"); Eq(true, w.Step(20f, false, true), "3");
+            Eq(true, w.Step(30f, false, true), "4: only two of the earlier ones are within 15 s"); Eq(false, w.GaveUp, "no give-up");
+        });
+        Test("SoftStart_Limit", () =>
+        {
+            Eq(0.2f, SoftStart.Limit(0f, 2f, 0.2f, 5f), "start");
+            Eq(0.2f + 4.8f * 0.25f, SoftStart.Limit(1f, 2f, 0.2f, 5f), "half way (quadratic)");
+            Eq(-1f, SoftStart.Limit(2f, 2f, 0.2f, 5f), "over = no limit");
+            Eq(-1f, SoftStart.Limit(0f, 0f, 0.2f, 5f), "off");
+        });
+        Test("Autosave_Slots", () =>
+        {
+            Eq("autosave_3.json", AutosaveSlots.Name(3), "name");
+            Eq(1, AutosaveSlots.Next(new long[] { 0, 0, 0 }), "empty: first");
+            Eq(2, AutosaveSlots.Next(new long[] { 50, 0, 40 }), "first free slot");
+            Eq(3, AutosaveSlots.Next(new long[] { 50, 60, 40 }), "oldest");
+        });
+
+        Test("Recovery_LooksComplete", () =>
+        {
+            byte[] open = Encoding.ASCII.GetBytes("\r\n{ \"atoms\" : ["), close = Encoding.ASCII.GetBytes("] }\n ");
+            Eq(true, AutosaveRecovery.LooksComplete(open, close, 100), "a scene file");
+            Eq(true, AutosaveRecovery.LooksComplete(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{' }, close, 100), "with a UTF-8 mark");
+            Eq(false, AutosaveRecovery.LooksComplete(new byte[64], new byte[64], 64), "zero-filled (power cut)");
+            Eq(false, AutosaveRecovery.LooksComplete(open, Encoding.ASCII.GetBytes("\"id\" : \"Per"), 100), "cut off");
+            Eq(false, AutosaveRecovery.LooksComplete(open, new byte[] { (byte)'}', 0, 0 }, 100), "zeros at the end");
+            Eq(false, AutosaveRecovery.LooksComplete(Encoding.ASCII.GetBytes("[1]"), Encoding.ASCII.GetBytes("[1]"), 3), "not an object");
+            Eq(false, AutosaveRecovery.LooksComplete(new byte[0], new byte[0], 0), "empty");
+        });
+        Test("Recovery_TmpFiles", () =>
+        {
+            var files = new List<SlotFile> {
+                new SlotFile { Slot = 1, TimeTicks = 10, Complete = true }, new SlotFile { Slot = 1, IsTmp = true, TimeTicks = 20, Complete = true },   // unfinished write beside its slot
+                new SlotFile { Slot = 2, IsTmp = true, TimeTicks = 30, Complete = true },                                                                // cut between delete and rename
+                new SlotFile { Slot = 3, IsTmp = true, TimeTicks = 40, Complete = false } };                                                             // cut-off write, slot gone
+            RecoveryPlan p = AutosaveRecovery.Plan(files, false, 0, 100, 1000);
+            Eq("1,3", string.Join(",", p.DeleteTmp.ConvertAll(x => x.ToString()).ToArray()), "deleted .tmp");
+            Eq("2", string.Join(",", p.RenameTmp.ConvertAll(x => x.ToString()).ToArray()), "renamed .tmp");
+            Eq(0, p.RecoverSlot, "no marker = nothing to recover");
+        });
+        Test("Recovery_NewestCompleteSlotOfThatSession", () =>
+        {
+            var files = new List<SlotFile> {
+                new SlotFile { Slot = 1, TimeTicks = 50, Complete = true },    // from an older session
+                new SlotFile { Slot = 2, TimeTicks = 120, Complete = true },
+                new SlotFile { Slot = 3, TimeTicks = 150, Complete = false },  // the newest, but zero-filled
+                new SlotFile { Slot = 4, IsTmp = true, TimeTicks = 140, Complete = true } }; // complete .tmp without its slot: counts after the rename
+            RecoveryPlan p = AutosaveRecovery.Plan(files, true, 100, 200, 1000);
+            Eq(4, p.RecoverSlot, "the completed .tmp is the newest complete one"); Eq(140L, p.RecoverTicks, "its time");
+            files.RemoveAt(3);
+            p = AutosaveRecovery.Plan(files, true, 100, 200, 1000);
+            Eq(2, p.RecoverSlot, "the damaged newest slot is passed over");
+            p = AutosaveRecovery.Plan(files, true, 130, 200, 1000);
+            Eq(0, p.RecoverSlot, "nothing complete since that session began"); Eq(true, p.Why.Length > 0, "says why");
+        });
+        Test("Recovery_MarkerRules", () =>
+        {
+            var files = new List<SlotFile> { new SlotFile { Slot = 1, TimeTicks = 120, Complete = true } };
+            Eq(0, AutosaveRecovery.Plan(files, false, 100, 200, 1000).RecoverSlot, "no marker");
+            Eq(0, AutosaveRecovery.Plan(files, true, 0, 200, 1000).RecoverSlot, "marker time unreadable: never 'any autosave'");
+            Eq(0, AutosaveRecovery.Plan(files, true, 100, 5000, 1000).RecoverSlot, "marker older than the limit");
+            Eq(1, AutosaveRecovery.Plan(files, true, 100, 200, 1000).RecoverSlot, "fresh marker");
+        });
+
+        Test("StartScene_Request", () =>
+        {
+            string path, why;
+            Eq(true, StartRequest.Parse("Author.Pkg.3:/Saves/scene/x.json\nwritten=1000\n", 0, 1100, out path, out why), "package scene, 100 s old");
+            Eq("Author.Pkg.3:/Saves/scene/x.json", path, "package path as written");
+            Eq(true, StartRequest.Parse("\uFEFF  Saves\\scene\\My Room.json \r\n", 1000, 1010, out path, out why), "loose scene, BOM, no written line: file time");
+            Eq("Saves/scene/My Room.json", path, "backslashes become VaM's slashes");
+            Eq(false, StartRequest.Parse("Saves/scene/x.json\nwritten=1000", 0, 1301, out path, out why), "older than 5 minutes");
+            Eq(false, StartRequest.Parse("Saves/scene/x.json\nwritten=5000", 0, 1000, out path, out why), "written far in the future");
+            Eq(false, StartRequest.Parse("Saves/scene/x.json\nwritten=abc", 1000, 1000, out path, out why), "unreadable written line");
+            Eq(false, StartRequest.Parse("", 1000, 1000, out path, out why), "empty");
+            Eq(false, StartRequest.Parse("C:/Games/x/evil.json", 1000, 1000, out path, out why), "absolute path");
+            Eq(false, StartRequest.Parse("/Saves/scene/x.json", 1000, 1000, out path, out why), "rooted path");
+            Eq(false, StartRequest.Parse("C:Users/x/evil.json", 1000, 1000, out path, out why), "drive-relative path");
+            Eq(false, StartRequest.Parse("Saves/x:/y.json", 1000, 1000, out path, out why), "colon that is not a package reference");
+            Eq(true, StartRequest.Parse("A B.My-Pack_2.latest:/Saves/scene/x.json", 1000, 1000, out path, out why), "package with .latest");
+            Eq(false, StartRequest.Parse("Saves/scene/../../x.json", 1000, 1000, out path, out why), "parent folder");
+            Eq(false, StartRequest.Parse("Saves/scene/x.vap", 1000, 1000, out path, out why), "not a scene file");
+            Eq(true, why.Length > 0, "says why");
+        });
+
+        Test("GetMissing_Request", () =>
+        {
+            bool quit; string why;
+            Eq(true, GetMissingRequest.Parse("download-all-missing\nwritten=1000\nquit=1\n", 0, 1100, out quit, out why), "request, 100 s old");
+            Eq(true, quit, "quit=1");
+            Eq(true, GetMissingRequest.Parse("﻿download-all-missing\r\n", 1000, 1010, out quit, out why), "BOM, no written line: file time");
+            Eq(false, quit, "no quit line = stay");
+            Eq(true, GetMissingRequest.Parse("download-all-missing\nquit=0", 1000, 1000, out quit, out why) && !quit, "quit=0");
+            Eq(false, GetMissingRequest.Parse("download-all-missing\nwritten=1000", 0, 1301, out quit, out why), "older than 5 minutes");
+            Eq(false, GetMissingRequest.Parse("download-all-missing\nwritten=5000", 0, 1000, out quit, out why), "written far in the future");
+            Eq(false, GetMissingRequest.Parse("download-everything\n", 1000, 1000, out quit, out why), "other first line");
+            Eq(false, GetMissingRequest.Parse("download-all-missing\nquit=yes", 1000, 1000, out quit, out why), "unreadable quit line");
+            Eq(true, why.Length > 0, "says why");
+        });
+
+        int failed = 0;
+        foreach (var t in Tests)
+        {
+            try { t.Value(); Console.WriteLine("ok    " + t.Key); }
+            catch (Exception e) { failed++; Console.WriteLine("FAIL  " + t.Key + ": " + e.Message); }
+        }
+        Console.WriteLine(failed == 0 ? "all " + Tests.Count + " tests passed" : failed + " of " + Tests.Count + " tests FAILED");
+        return failed;
+    }
+}
