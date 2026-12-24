@@ -26,9 +26,9 @@ StructuredBuffer<float4> tangents;
 
 // VaM's skin material properties (same names, so VaM's texture loader and skin sliders keep working)
 sampler2D _MainTex; float4 _MainTex_ST;
-sampler2D _SpecTex;
-sampler2D _GlossTex;
-sampler2D _BumpMap;
+sampler2D _SpecTex; float4 _SpecTex_ST;
+sampler2D _GlossTex; float4 _GlossTex_ST;
+sampler2D _BumpMap; float4 _BumpMap_ST;
 sampler2D _DetailMap; float4 _DetailMap_ST; float _DetailWeight; // VaM's GlossNMDetailCull only (0 elsewhere)
 #if !defined(VAMPERF_CLOTH) // (clothing declares it: VaM's coverage)
 // Embody (AcidBubbles, CC BY-SA) hides a possessed head by setting _AlphaAdjust = -1 around each eye / monitor camera render;
@@ -38,7 +38,13 @@ float _AlphaAdjust, _VamPerfAlphaHide;
 #else
 #define VAM_ALPHA_HIDE
 #endif
-sampler2D _DecalTex;
+sampler2D _DecalTex; float4 _DecalTex_ST;
+// clothing: every map has its own tile / offset, as in VaM's compiled clothing shader; i.uv is the raw uv there. Skin: _MainTex's
+#if defined(VAMPERF_CLOTH)
+#define VAM_MAP(t) t, i.uv * t##_ST.xy + t##_ST.zw, dx * t##_ST.xy, dy * t##_ST.xy
+#else
+#define VAM_MAP(t) t, i.uv, dx, dy
+#endif
 fixed4 _Color;
 fixed4 _SubdermisColor; // (_SpecColor comes from Lighting.cginc)
 float _SpecOffset, _SpecInt, _Shininess, _Fresnel, _GlossOffset, _DiffuseBumpiness, _SpecularBumpiness, _DiffOffset;
@@ -57,6 +63,7 @@ float _VamPerfRedEdges;       // red light reaches further into shadow edges
 #if defined(VAMPERF_TRANS)
 float _VamPerfTrans;          // translucency strength
 float _VamPerfTransThin;      // translucency's own curvature scale (how readily a part counts as thin)
+float _VamPerfTransBlock;     // "Translucency blocked by walls": metres towards the light at which its shadow map is asked (past the thin part itself); 0 = off
 // v0.3 thickness map (ThicknessMap.cs): skin thickness in metres per mesh vertex, baked once per skin mesh type by rays
 // cast inwards; two slots, chosen by the vertex count of the bound skinning buffer; z = 1 while the map is switched on
 StructuredBuffer<float> _VamPerfThick0;
@@ -143,6 +150,20 @@ struct VamSkinV2F
 #endif
 };
 
+// the lights Unity gives per vertex only (beyond the Pixel Light Count, or "not important"). VERTEXLIGHT_ON exists in the VERTEX stage only: the
+// tessellated twin builds its fragment inputs in the domain stage, so it must take these lights at its control points (VAMTESS_GETVLIGHT below)
+#if defined(VAMPERF_BASE)
+float3 VamVertexLights(float3 worldPos, float3 n)
+{
+#if defined(VERTEXLIGHT_ON)
+    return Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
+        unity_LightColor[0].rgb, unity_LightColor[1].rgb, unity_LightColor[2].rgb, unity_LightColor[3].rgb, unity_4LightAtten0, worldPos, n);
+#else
+    return 0;
+#endif
+}
+#endif
+
 // one skinned vertex (object space = VaM's buffers) -> fragment inputs; shared by the plain vertex stage and the
 // tessellated twin's domain stage (VamPerfSkinTess.cginc)
 VamSkinV2F VamSkinVertFrom(float4 vertex, float3 normal, float4 tb, float2 uv)
@@ -155,15 +176,14 @@ VamSkinV2F VamSkinVertFrom(float4 vertex, float3 normal, float4 tb, float2 uv)
     o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
     o.n = UnityObjectToWorldNormal(normal);
     o.t = float4(mul((float3x3)unity_ObjectToWorld, tb.xyz), tb.w); // not normalized here: may be zero (no tangents)
+#if defined(VAMPERF_CLOTH)
+    o.uv = uv; // VAM_MAP
+#else
     o.uv = TRANSFORM_TEX(uv, _MainTex);
+#endif
     UNITY_TRANSFER_SHADOW(o, float2(0, 0));
 #if defined(VAMPERF_BASE)
-    o.vlight = max(0, ShadeSH9(float4(o.n, 1)));
-    #if defined(VERTEXLIGHT_ON)
-    o.vlight += Shade4PointLights(unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
-        unity_LightColor[0].rgb, unity_LightColor[1].rgb, unity_LightColor[2].rgb, unity_LightColor[3].rgb,
-        unity_4LightAtten0, o.worldPos, o.n);
-    #endif
+    o.vlight = max(0, ShadeSH9(float4(o.n, 1))) + VamVertexLights(o.worldPos, o.n);
 #endif
     return o;
 }
@@ -180,6 +200,10 @@ VamSkinV2F VamSkinVert(VamSkinIn IN)
 #if defined(VAMPERF_TRANS)
 #define VAMTESS_GETTHICK(id) VamThickness(id)
 #define VAMTESS_SETTHICK(o, k) o.thick = k;
+#endif
+#if defined(VAMPERF_BASE)
+#define VAMTESS_GETVLIGHT(vertex, normal) VamVertexLights(mul(unity_ObjectToWorld, vertex).xyz, UnityObjectToWorldNormal(normal))
+#define VAMTESS_SETVLIGHT(o, k) o.vlight += k;
 #endif
 
 // light falloff WITHOUT the shadow (same uniforms as Unity's UNITY_LIGHT_ATTENUATION): the back light through a thin
@@ -409,22 +433,24 @@ VamSkinSurf VamSkinSurface(VamSkinV2F i, float2 dx, float2 dy, float curv)
 #else
     s.fx = _VamPerfEye > 0.5 ? 0 : 1; // skin effects: 1 on skin, 0 on the eyes (VaM's look there)
 #endif
-    float4 decal = tex2Dgrad(_DecalTex, i.uv, dx, dy);
+    float4 decal = tex2Dgrad(VAM_MAP(_DecalTex));
     // VaM's Diffuse Offset adds to the texture before its colour (v0.8, read from VaM's skin shader; on a test sphere: -0.5 dark, +0.5 x2.45)
 #if defined(VAMPERF_CLOTH)
-    s.albedo = lerp(tex2Dgrad(_MainTex, i.uv, dx, dy).rgb * _Color.rgb, decal.rgb, decal.a); // clothing as measured; VaM's skin terms not checked on cloth
+    s.albedo = lerp(tex2Dgrad(VAM_MAP(_MainTex)).rgb * _Color.rgb, decal.rgb, decal.a); // clothing as measured; VaM's skin terms not checked on cloth
 #else
-    s.albedo = lerp(saturate(tex2Dgrad(_MainTex, i.uv, dx, dy).rgb + _DiffOffset) * _Color.rgb, decal.rgb, decal.a);
+    s.albedo = lerp(saturate(tex2Dgrad(VAM_MAP(_MainTex)).rgb + _DiffOffset) * _Color.rgb, decal.rgb, decal.a);
 #endif
     s.Ng = normalize(i.n);
     // tangent frame built once: diffuse and sheen normal differ only in VaM's two bumpiness sliders
-    float3 nm3 = UnpackNormal(tex2Dgrad(_BumpMap, i.uv, dx, dy));
+    float3 nm3 = UnpackNormal(tex2Dgrad(VAM_MAP(_BumpMap)));
+#if !defined(VAMPERF_CLOTH) // (VaM's clothing shader we replace has no detail map)
     // VaM's GlossNMDetailCull: a second normal map on its own tiling, normalize(bump + weight x detail), before the bumpiness
     UNITY_BRANCH if (_DetailWeight != 0)
     {
         float2 k = _DetailMap_ST.xy / max(abs(_MainTex_ST.xy), 1e-4) * sign(_MainTex_ST.xy + 1e-9); // i.uv carries _MainTex_ST; VaM's detail uses the raw uv
         nm3 = normalize(nm3 + _DetailWeight * UnpackNormal(tex2Dgrad(_DetailMap, (i.uv - _MainTex_ST.zw) * k + _DetailMap_ST.zw, dx * k, dy * k)));
     }
+#endif
     float2 nm = nm3.xy;
     bool hasTangents = dot(i.t.xyz, i.t.xyz) >= 1e-10;
     float3 T = normalize(i.t.xyz - s.Ng * dot(s.Ng, i.t.xyz));
@@ -459,12 +485,12 @@ VamSkinSurf VamSkinSurface(VamSkinV2F i, float2 dx, float2 dy, float curv)
     s.thin = 0;
     s.thick = -1;
 #endif
-    s.specMap = saturate(tex2Dgrad(_SpecTex, i.uv, dx, dy).rgb + _SpecOffset) * _SpecColor.rgb; // VaM's sheen: x VamSheenK
+    s.specMap = saturate(tex2Dgrad(VAM_MAP(_SpecTex)).rgb + _SpecOffset) * _SpecColor.rgb; // VaM's sheen: x VamSheenK
 #if defined(VAMPERF_PORES)
     s.specMap *= 1 - poreCavity;
 #endif
     s.spec = s.specMap * _SpecInt; // the two-lobe upgrade, clothing and the spec probe (as before v0.8)
-    s.gloss = saturate(tex2Dgrad(_GlossTex, i.uv, dx, dy).r + _GlossOffset);
+    s.gloss = saturate(tex2Dgrad(VAM_MAP(_GlossTex)).r + _GlossOffset);
 #if defined(VAMPERF_CLOTH)
     s.n = max(exp2(_Shininess) * s.gloss, 0.5); // clothing as measured (white gloss default, n = 2^Shininess)
 #else
@@ -523,8 +549,11 @@ float VamKSK(float3 N, float3 L, float3 V, float m)
 {
     float3 h = L + V;
     float3 H = normalize(h);
-    float F = 0.028 + 0.972 * pow(1 - saturate(dot(V, H)), 5);
-    return VamBeckmann(saturate(dot(N, H)), m) * F / max(dot(h, h), 1e-4) * saturate(dot(N, L));
+    // |h| = 2 V.H. Fresnel and 1 / |h|^2 both shoot up once the light stands behind the person: with the gain above, a back light burned the rim
+    // of the face and arms to pure white (VaM's own start scene). Held at its value for 120 degrees between light and viewer (|h| = 1).
+    float hh = max(dot(h, h), 1);
+    float F = 0.028 + 0.972 * pow(1 - 0.5 * sqrt(hh), 5);
+    return VamBeckmann(saturate(dot(N, H)), m) * F / hh * saturate(dot(N, L));
 }
 #endif
 
@@ -671,10 +700,16 @@ fixed4 VamFragAdd(VamSkinV2F i)
     float2 dx = ddx(i.uv), dy = ddy(i.uv); // before the branches
     float curv = VamCurvature(i);          // (derivatives too)
     float falloff = VamLightFalloff(i.worldPos);
+#if defined(SHADOWS_SCREEN) // a second directional light: Unity's screen-space shadow with its fade, as in VaM's compiled skin and clothing add pass
+    float screenShadow = UNITY_SHADOW_ATTENUATION(i, i.worldPos); // (its fetch stays outside the branch)
+#endif
     float3 col = 0;
     UNITY_BRANCH if (falloff > 0) // else: outside the light's range or cone
     {
         float shadow = VamShadow(i.worldPos);
+    #if defined(SHADOWS_SCREEN)
+        shadow = screenShadow;
+    #endif
         float3 L = normalize(UnityWorldSpaceLightDir(i.worldPos));
     #if defined(VAMPERF_TRANS)
         // translucency uses the unshadowed falloff, but its back light is 0 where the skin faces the light (dot(Ng, L) >= 0.2):
@@ -689,6 +724,10 @@ fixed4 VamFragAdd(VamSkinV2F i)
             float3 V = normalize(UnityWorldSpaceViewDir(i.worldPos));
         #if defined(VAMPERF_CONTACT)
             if (shadow > 0) shadow *= VamContact(i.worldPos, _WorldSpaceLightPos0, L, s.Ng);
+        #endif
+        #if defined(VAMPERF_TRANS) && (defined(SHADOWS_CUBE) || defined(SHADOWS_DEPTH)) // (a directional light's shadow exists per screen pixel only)
+            UNITY_BRANCH if (_VamPerfTransBlock > 0 && s.thin > 0 && dot(s.Ng, L) < 0.2)
+                s.thin *= VamShadow(i.worldPos + L * _VamPerfTransBlock);
         #endif
             col = VamSkinLight(s, L, V, _LightColor0.rgb, falloff, shadow);
         }

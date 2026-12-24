@@ -20,13 +20,14 @@ namespace VamPerf.PluginProfiler
     /// two only every second frame (FixedUpdate is never skipped, physics stays consistent); back to every frame below 80%.
     /// Plugins that animate per frame will then move at half rate: only for plugins you know are heavy and not visual.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf PluginProfiler", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf PluginProfiler", "1.0.0")]
     public class PluginProfilerPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.pluginprofiler";
         private sealed class Stat { public string Name; public long Ticks, Calls, Skipped; public double PerCallMs; public bool Throttled; }
         private static readonly Dictionary<MVRScript, Stat> _stats = new Dictionary<MVRScript, Stat>();
         private static readonly HashSet<Type> _patched = new HashSet<Type>();
+        private static readonly HashSet<MethodInfo> _patchedMethods = new HashSet<MethodInfo>();
         private static float _throttleMs;
         private static bool _throttleOn = true;
         private static readonly double TickMs = 1000.0 / Stopwatch.Frequency;
@@ -79,8 +80,11 @@ namespace VamPerf.PluginProfiler
                 if (!_patched.Add(type)) continue;
                 foreach (string name in new[] { "Update", "FixedUpdate", "LateUpdate" })
                 {
-                    var m = type.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
-                    if (m == null) continue;
+                    // as PluginManager: the most derived one in the plugin's own class chain, never VaM's MVRScript; a base method shared by several plugins once
+                    MethodInfo m = null;
+                    for (var t = type; t != null && t != typeof(MVRScript) && m == null; t = t.BaseType)
+                        m = t.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+                    if (m == null || !_patchedMethods.Add(m)) continue;
                     try
                     {
                         _harmony.Patch(m, new HarmonyMethod(typeof(PluginProfilerPlugin).GetMethod(name == "FixedUpdate" ? nameof(PreFixed) : nameof(PreFrame), BindingFlags.Static | BindingFlags.NonPublic)),

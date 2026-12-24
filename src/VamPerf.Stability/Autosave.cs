@@ -55,41 +55,9 @@ namespace VamPerf.Stability
 
         private static string Paths() { return Path.GetFullPath("."); } // VaM's folder (its working directory, as VaM's own code assumes)
 
-        // Does the file look like a whole scene file? (a power cut leaves zero-filled files; a write that failed leaves a cut-off one)
-        private static bool Complete(string file, out long length)
-        {
-            length = 0;
-            try
-            {
-                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                {
-                    length = fs.Length;
-                    var head = new byte[(int)Math.Min(4096, length)];
-                    int n = fs.Read(head, 0, head.Length);
-                    if (n < head.Length) Array.Resize(ref head, n);
-                    var tail = new byte[(int)Math.Min(4096, length)];
-                    fs.Seek(-tail.Length, SeekOrigin.End);
-                    n = fs.Read(tail, 0, tail.Length);
-                    if (n < tail.Length) Array.Resize(ref tail, n);
-                    return AutosaveRecovery.LooksComplete(head, tail, length);
-                }
-            }
-            catch { return false; }
-        }
-
         private void CheckLastSession()
         {
-            var files = new List<SlotFile>();
-            if (Directory.Exists(_folder))
-                for (int i = 1; i <= _slots; i++)
-                    foreach (bool tmp in new[] { false, true })
-                    {
-                        string f = Path.Combine(_folder, AutosaveSlots.Name(i)) + (tmp ? ".tmp" : "");
-                        if (!File.Exists(f)) continue;
-                        long len;
-                        bool ok = Complete(f, out len);
-                        files.Add(new SlotFile { Slot = i, IsTmp = tmp, TimeTicks = File.GetLastWriteTime(f).Ticks, Complete = ok });
-                    }
+            var files = AutosaveRecovery.Files(_folder);
             bool marker = File.Exists(_marker);
             DateTime started = DateTime.MinValue;
             if (marker) { try { DateTime.TryParse(File.ReadAllText(_marker).Trim(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out started); } catch { } }
@@ -110,9 +78,9 @@ namespace VamPerf.Stability
             string newest = Path.Combine(_folder, AutosaveSlots.Name(plan.RecoverSlot));
             var newestTime = new DateTime(plan.RecoverTicks);
             // out of the rotation: this session's own autosaves must never overwrite the file that is worth recovering
-            string kept = "recovered_" + newestTime.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".json";
+            string kept = RecoveredCopies.Name(newestTime);
             string from = plan.RenameTmp.Contains(plan.RecoverSlot) && File.Exists(newest + ".tmp") ? newest + ".tmp" : newest; // still there = its rename above failed
-            try { if (!Complete(Path.Combine(_folder, kept), out _)) SafeFile.Save(Path.Combine(_folder, kept), File.ReadAllBytes(from)); }
+            try { if (!AutosaveRecovery.Complete(Path.Combine(_folder, kept))) SafeFile.Save(Path.Combine(_folder, kept), File.ReadAllBytes(from)); }
             catch (Exception e) { StabilityPlugin.Log.LogWarning("autosave: could not copy " + Path.GetFileName(newest) + " to " + kept + ": " + e.Message); kept = Path.GetFileName(newest); }
             _recover = FolderRel + "\\" + kept;
             if (_loadAfterCrash && !plan.TooOld) _recoverGate = new StartGate();
@@ -120,6 +88,12 @@ namespace VamPerf.Stability
                 + (_recoverGate != null ? Loading : OpenIt);
             StabilityPlugin.Log.LogWarning("autosave: " + _notice);
             AppDomain.CurrentDomain.SetData("VamPerf.Recovery.Autosave", _recover);
+            try
+            {
+                var gone = RecoveredCopies.Prune(_folder, DateTime.Now);
+                if (gone.Count > 0) StabilityPlugin.Log.LogInfo("autosave: old recovery copies removed: " + string.Join(", ", gone.ToArray()));
+            }
+            catch (Exception e) { StabilityPlugin.Log.LogWarning("autosave: old recovery copies not checked: " + e.Message); }
         }
         private const string Loading = " - loading it.", OpenIt = " - open it with Load Scene.";
 

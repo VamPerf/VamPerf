@@ -59,6 +59,79 @@ internal static class Program
             Eq(0, FramePacing.Judge(0f, 10.2f, 9f, 11.11f, 0f, 5), "in between: stay");
             Eq(-1, FramePacing.Judge(0f, 9.0f, 8f, 11.11f, 1.5f, 5), "missed frames also count");
         });
+        Test("Missed_EveryFrameLateIsNotTheShadowsDoing", () =>
+        {
+            // VR table round 1: null headset, display asleep: every frame 30.5 ms, GPU p95 10.22 ms: 20 -> 8 shadow renders for nothing
+            var w = new MissedWindow();
+            Action<int, int> second = (frames, missed) => { for (int i = 0; i < frames; i++) w.Frame(i < missed); w.EndSecond(); };
+            Func<float, int> judge = gpuP95 => FramePacing.Judge(0f, gpuP95, 9.3f, 11.11f, w.Pct, w.Seconds);
+            for (int i = 0; i < 5; i++) second(33, 33);
+            Eq(0, judge(10.22f), "asleep from the start"); Near(100f, w.Pct, "the log still says so");
+            Eq(0, judge(7.5f), "far under the target: no step up either while every frame is late (the CPU may be the limit)");
+            Eq(-1, judge(12.0f), "the GPU itself is too slow: down");
+            Eq(-1, judge(30.5f), "desktop (the cost is the frame time): down");
+        });
+        Test("Missed_FallingAsleepAndWakingUpDropNothing", () =>
+        {
+            var w = new MissedWindow();
+            Action<int, int> second = (frames, missed) => { for (int i = 0; i < frames; i++) w.Frame(i < missed); w.EndSecond(); };
+            int inARow = 0, steps = 0;
+            // 90 Hz, then a second half asleep, asleep, a second half awake, 90 Hz again (the governor steps after two decisions in a row)
+            foreach (int late in new[] { 0, 0, 0, 0, 0, 16, 33, 33, 33, 16, 0, 0, 0, 0, 0, 0 })
+            {
+                second(late == 33 ? 33 : late == 16 ? 61 : 90, late);
+                inARow = FramePacing.Judge(0f, 10.22f, 9.3f, 11.11f, w.Pct, w.Seconds) < 0 ? inARow + 1 : 0;
+                if (inARow == 2) steps++;
+            }
+            Eq(0, steps, "steps down");
+        });
+        Test("Missed_SomeLateFramesStillCount", () =>
+        {
+            var w = new MissedWindow();
+            Action<int, int> second = (frames, missed) => { for (int i = 0; i < frames; i++) w.Frame(i < missed); w.EndSecond(); };
+            second(90, 2); second(90, 2);
+            Eq(0, FramePacing.Judge(0f, 10.2f, 9.3f, 11.11f, w.Pct, w.Seconds), "3 s before it counts");
+            second(90, 2);
+            Near(100f * 6 / 270, w.Pct, "share"); Eq(-1, FramePacing.Judge(0f, 10.2f, 9.3f, 11.11f, w.Pct, w.Seconds), "2 % missed: down as before");
+            second(90, 0); second(90, 0); second(90, 0);
+            Eq(5, w.Seconds, "the last 5 s"); Near(100f * 4 / 450, w.Pct, "the first second has left the window");
+            w.Clear(); Eq(0, w.Seconds, "cleared at every change"); second(90, 0); Near(0f, w.Pct, "nothing of before");
+        });
+        Test("UpBlock_DoublesAfterEveryFailedStepUp", () =>
+        {
+            // Adaptive AO in a scene that fits without it but not with it: on, 4 s later off, over and over
+            var b = new UpBlock();
+            float now = 100f;
+            foreach (float want in new[] { 30f, 60f, 120f, 240f, 480f, 480f, 480f })
+            {
+                Eq(true, b.Open(now), "a step up is allowed at " + now);
+                Near(0f, b.Step(now, true), "a step up blocks nothing");
+                now += 4f;
+                Near(want, b.Step(now, false), "it did not hold");
+                Eq(false, b.Open(now + want - 1f), "blocked until the end");
+                now += want;
+            }
+            b.Reset();
+            Eq(true, b.Open(now - 100f), "a scene load: free at once");
+            b.Step(now, true);
+            Near(30f, b.Step(now + 4f, false), "and it starts with 30 s again");
+        });
+        Test("UpBlock_OnlyAStepUpThatDidNotHoldCounts", () =>
+        {
+            var b = new UpBlock();
+            Near(0f, b.Step(3f, false), "a step down without any step up before");
+            b.Step(100f, true);
+            Near(0f, b.Step(130f, false), "it held for 30 s: the scene got heavier"); Eq(true, b.Open(131f), "no block");
+            b.Step(200f, true);
+            Near(30f, b.Step(207f, false), "7 s: the governor needs that long when the frames leave their pace with the step up");
+            Near(0f, b.Step(209f, false), "the next step down is not a second failure of the same step up"); Eq(false, b.Open(230f), "the block stays");
+        });
+        Test("UpBlock_ALoadForgetsTheLastStepUp", () =>
+        {
+            var b = new UpBlock();
+            b.Step(100f, true); b.Reset();
+            Near(0f, b.Step(104f, false), "that step up was another scene's");
+        });
         Test("Check_PacedFramesJudgeTheFirstDropByTheMedian", () =>
         {
             Eq(true, FramePacing.CheckDropNow(true, true, true), "paced: the first drop must already show (the median answers at once)");

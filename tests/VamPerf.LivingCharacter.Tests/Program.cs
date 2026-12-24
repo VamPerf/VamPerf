@@ -84,6 +84,25 @@ internal static class Program
             }
         });
 
+        Test("Blink_RateFollowsTheSlider_AlsoAtItsEnds", () =>
+        {
+            foreach (var c in new[] { new[] { 4.0, 3.2, 4.8 }, new[] { 15.0, 12.5, 16.5 }, new[] { 40.0, 36.0, 44.0 } })
+            {
+                double all = 0;
+                foreach (int seed in new[] { 1, 2, 3 })
+                {
+                    var p = new LifeParams(); p.SetBlinksPerMinute(c[0]);
+                    int blinks = 0; bool closed = false;
+                    Run(seed, 3600, Dt, t => Looking(), (t, o) => { if (o.Blink > 0.5) { if (!closed) { closed = true; blinks++; } } else closed = false; }, p);
+                    all += blinks / 60.0;
+                }
+                Console.WriteLine("      slider " + c[0] + ": " + (all / 3).ToString("F1") + " blinks per minute");
+                Between(all / 3, c[1], c[2], "blinks per minute at slider " + c[0]);
+            }
+            var d = new LifeParams(); d.SetBlinksPerMinute(15);
+            True(d.BlinkMeanInterval == 4.0 && d.BlinkMinInterval == 1.2 && d.BlinkMaxInterval == 10.0, "the default 15 stays exactly what it was");
+        });
+
         Test("Blink_MoreOftenWhenExerted", () =>
         {
             int rest = 0, hard = 0; bool c1 = false, c2 = false;

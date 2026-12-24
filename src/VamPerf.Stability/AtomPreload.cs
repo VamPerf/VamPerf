@@ -27,7 +27,6 @@ namespace VamPerf.Stability
         private readonly Dictionary<string, string> _keys = new Dictionary<string, string>(); // bundle -> key of VaM's prefab table
         private readonly Stopwatch _sw = new Stopwatch();
         private bool _started, _raised, _told;
-        private ThreadPriority _old;
 
         public AtomPreload(ConfigFile cfg)
         {
@@ -62,8 +61,7 @@ namespace VamPerf.Stability
                 }
                 if (asked.Count == 0) return;
                 _sw.Start();
-                _old = Application.backgroundLoadingPriority;
-                Application.backgroundLoadingPriority = ThreadPriority.High;
+                LoadPriority.Raise();
                 _raised = true;
                 StabilityPlugin.Log.LogInfo("atom preload " + StabilityPlugin.Stamp() + ": asset bundles asked for ahead: " + string.Join(", ", asked.ToArray())
                     + " (" + Time.realtimeSinceStartup.ToString("F1", CultureInfo.InvariantCulture) + " s after VaM started)");
@@ -78,7 +76,7 @@ namespace VamPerf.Stability
                 StabilityPlugin.Log.LogInfo("atom preload " + StabilityPlugin.Stamp() + ": in memory after " + _sw.Elapsed.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture) + " s");
             }
             // the priority goes back when our requests are through; during a scene load FasterLoad (or VaM's default) rules
-            if (_raised && allLoaded && !loading) { Application.backgroundLoadingPriority = _old; _raised = false; }
+            if (_raised && allLoaded && !loading) { LoadPriority.Release(); _raised = false; }
             if (!allLoaded) return;
             // our reference goes back once VaM holds its own
             var table = _cached.GetValue(sc) as Dictionary<string, GameObject>;
@@ -97,7 +95,7 @@ namespace VamPerf.Stability
 
         public void Close()
         {
-            if (_raised) { Application.backgroundLoadingPriority = _old; _raised = false; }
+            if (_raised) { LoadPriority.Release(); _raised = false; }
             foreach (string bundle in new List<string>(_ops.Keys)) Release(bundle);
         }
     }

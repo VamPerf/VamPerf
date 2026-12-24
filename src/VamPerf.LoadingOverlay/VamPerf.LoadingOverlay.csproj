@@ -17,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\VamPerf.SmartLoading\OverlayShared.cs" Link="OverlayShared.cs" />
+    <Compile Include="..\VamPerf.PluginTrust\TrustQueue.cs" Link="TrustQueue.cs" />
     <None Include="..\..\assets\fonts\BebasNeue-Regular.ttf" Link="BebasNeue-Regular.ttf" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\assets\fonts\OFL.txt" Link="BebasNeue-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

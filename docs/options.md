@@ -10,7 +10,7 @@ for measurements and diagnostics only; leave them at their defaults for normal u
 | General | Enabled | `false` |  | Turn the Cost Scanner on/off (a measuring tool; it switches atoms off and on while it scans). |
 | General | ScanKey | `new KeyboardShortcut(KeyCode.F12, KeyCode.LeftControl)` |  | Press to scan the loaded scene now. |
 | General | ScanAfterSeconds | `-1` |  | Scan automatically this many seconds after each scene load; negative = only by the key. |
-| General | StateSeconds | `4` | 1.5 to 20 | Seconds each atom stays off and then on (the first second is not timed). |
+| General | StateSeconds | `2.5` | 1.5 to 20 | Seconds of each of the four states per atom, off - on - on - off (the first second after a switch is not timed). |
 | General | MaxAtoms | `40` |  | Scan at most this many atoms (in scene order). |
 | General | SkipTypes | `CoreControl,PlayerNavigationPanel,VRController,UIButton,UIToggle,UISlider,UIText,UIPopup,WindowCamera,SubScene,Empty` |  | Atom types never switched (VaM's core, UI and camera atoms; Empty atoms cost nothing). |
 
@@ -19,9 +19,10 @@ for measurements and diagnostics only; leave them at their defaults for normal u
 | Section | Option | Default | Values | What it does |
 |---|---|---|---|---|
 | General | Enabled | `false` |  | Turn CpuBoost on/off (off by default). Each part has its own switch in [Parts]. |
-| Parts | PickerUi | `false` |  | Person creation: VaM rebuilds the clothing / hair pickers of a Person 4 times while building it, although nobody opened them; skipped until a picker is first shown (VaM builds it then, from the same data). Stands down on a non-vanilla Assembly-CSharp, except MisIV 2.2.2 with OnMisIV.  |
+| Parts | PickerUi | `false` |  | Person creation: VaM rebuilds the clothing / hair pickers of a Person 4 times while building it, although nobody opened them; skipped until a picker is first shown (VaM builds it then, from the same data). Stands down on a non-vanilla Assembly-CSharp (MisIV).  |
 | Parts | MorphInitOnce | `false` |  | Person creation: each morph is set up once instead of twice while its morph bank loads. Stands down on a non-vanilla Assembly-CSharp.  |
 | Parts | SoftBodyLod | `false` |  | Physics LOD: a Person's soft body (breasts / glutes) is switched off while the Person is idle (not possessed, grabbed, touched or touching anyone) and no camera can see it; it is back before the Person comes into view (VaM resets it: no jiggle burst).  |
+| Test | SoftBodyReturnCheck | `Off` |  | Test only: Count = when a soft body comes back, log how many of the Person's hair / cloth simulators were restarted with it (should be 0); VaMReset = the same with VaM's whole reset left in, to compare against.  |
 | SoftBodyLOD | InteractionScripts | `BodyLanguage` |  | A Person running a plugin whose name contains one of these words always keeps full physics (comma separated).  |
 | SoftBodyLOD | HoldSeconds | `2` |  | How long a Person must be idle and unseen before its soft body goes off.  |
 | SoftBodyLOD | FarMeters | `0` |  | Idle Persons farther than this from you lose physics by FarLevel even when seen (0 = only unseen Persons; off until its look is checked in VR).  |
@@ -175,7 +176,7 @@ for measurements and diagnostics only; leave them at their defaults for normal u
 |---|---|---|---|---|
 | General | Enabled | `false` |  | One plugin permission list per scene load instead of one prompt per package (off by default). |
 | Behaviour | AutoAcceptAllPlugins | `false` |  | WARNING: allows every plugin of every scene and package to run WITHOUT ASKING (each time once; nothing is remembered). Plugins are code: a plugin from an untrusted package can do anything your user account can. Only for packages you all trust. Plugin network access is NOT affected (VaM's own 'Allow Plugins Network Access' user preference decides). |
-| Packages | Trust all my installed packages | `` |  | Sets VaM's own 'plugins always enabled' preference on every installed package that has plugins and that you have not set to 'always deny'. Only for packages you trust. The packages changed are recorded; 'Undo' sets exactly those back. |
+| Packages | Trust all my installed packages | `` |  | Sets VaM's own 'plugins always enabled' preference on every installed package that has plugins and that you have not set to 'always deny'. Only for packages you trust. The packages changed are recorded; 'Undo' sets those and newer versions of them back. |
 | Packages | TrustAllAtNextStart | `false` |  | For editing this file without the settings window: true = do 'Trust all my installed packages' once at the next start (then false again). |
 | Test | TrustAllDryRun | `false` |  | Test only: 'Trust all' only logs which packages it would change. |
 | Test | AnswerSeconds | `` |  | Test only: seconds after a load starts at which the waiting list is answered automatically, e.g. 20:AllowOnce (AllowOnce, DenyOnce or ToVaM; never an 'Always' answer). Leave empty for normal use. |
@@ -184,9 +185,9 @@ for measurements and diagnostics only; leave them at their defaults for normal u
 
 | Section | Option | Default | Values | What it does |
 |---|---|---|---|---|
-| General | Enabled | `true` |  | Turn the profiler on/off. |
+| General | Enabled | `false` |  | Turn the profiler on/off (a measuring tool, off by default; the test scripts switch it on for their runs). |
 | General | ReportIntervalSeconds | `10` |  | How often to write a row (seconds). |
-| General | TimeLoadMethods | `true` |  | Time scene/package load methods with Harmony. |
+| General | TimeLoadMethods | `false` |  | Time scene/package load methods with Harmony (loads_*.csv). Everything that counts seconds after a scene load needs it. |
 | General | AtomHalvingAfterSeconds | `-1` |  | Test only: seconds after a scene load to start the halving search for the atoms behind periodic stall frames (every scene atom off, then halves; log lines AtomHalving). Negative = off. |
 | General | AtomHalvingWindow | `20` |  | Seconds per halving step. |
 | General | StallProbeAfterSeconds | `-1` |  | Test only: seconds after a scene load to start watching what happens in stall frames (stallprobe_*.csv: camera renders, ReflectionProbe.RenderProbe, ComputeBuffer.GetData, Texture2D.ReadPixels / Apply, GC per frame + a summary of the frames over StallProbeMs). Negative = off. |
@@ -366,6 +367,7 @@ for measurements and diagnostics only; leave them at their defaults for normal u
 | Skin Upgrades | Save as My look | `false` |  | Tick to store the current sliders as My look (it unticks itself). |
 | Skin Upgrades | Pores | `0` | 0 to 1 | Micro detail: fine pores in the skin's sheen (highlights break up like real skin; fades out at distance). 0 = off and no cost. Not part of the presets. |
 | Skin Upgrades | Translucency thickness map | `false` |  | Translucency only: use the real skin thickness (baked once per character mesh, a short hitch: ears, nose, fingers glow, thick parts do not) instead of the curvature guess. Changes how translucency looks in every preset that uses it. |
+| Skin Upgrades | Translucency blocked by walls | `false` |  | Translucency only: a wall, another Person or an object between a lamp and the ear, nose or finger stops the glow (off: light from behind shines through everything). Point and spot lights with shadows; blockers closer than 4 cm to the skin are missed. Changes how translucency looks in every preset that uses it. |
 | Skin Upgrades | Sweat | `0` | 0 to 1 | Sweat / wetness: the skin gets wetter (glossier, sharper highlights, slightly darker), slowly over time and faster while a Person moves; mostly face, neck, chest and back. This sets the maximum. 0 = off and no cost. Not part of the presets. |
 | Skin Upgrades | Flush | `0` | 0 to 1 | Flush: cheeks, ears, neck and chest redden while a Person moves and fade when they rest. This sets the maximum. 0 = off and no cost. Not part of the presets. |
 | Skin Upgrades | Sweat and flush speed | `1` | 0.1 to 10 | How fast sweat and flush build up and fade (1 = sweat over minutes, flush over seconds; 2 = twice as fast). |

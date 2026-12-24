@@ -330,6 +330,9 @@ namespace VamPerf.PluginManager
             return longer.Length > end.Length && longer.EndsWith(end, StringComparison.OrdinalIgnoreCase) && longer[longer.Length - end.Length - 1] == '/';
         }
 
+        /// <summary>A command file older than 5 minutes is a leftover ([Studio] switched on by hand with yesterday's file there).</summary>
+        public static bool Fresh(DateTime writtenUtc, DateTime nowUtc) { return (nowUtc - writtenUtc).TotalSeconds <= 300.0; }
+
         /// <summary>A scene file VaM wrote to its end (VaM only logs a failed save); null = no file.</summary>
         public static bool WholeScene(string text)
         {
@@ -365,6 +368,77 @@ namespace VamPerf.PluginManager
         {
             Dictionary<string, TPlugin> d; TPlugin p;
             return running != null && _known.TryGetValue(manager, out d) && d.TryGetValue(key, out p) && running.Contains(p) ? p : null;
+        }
+    }
+
+    /// <summary>A kit's settings: "class_settings" { script class: { param: value } } when the hub wrote them (every script of a plugin has
+    /// VaM's own "enabled"), else the older flat "settings" { param: value }, which go to every script.</summary>
+    public sealed class KitSettings
+    {
+        private readonly Dictionary<string, string> _flat;
+        private readonly Dictionary<string, Dictionary<string, string>> _byClass;
+        private readonly int _all;
+        public readonly List<string> Missing = new List<string>(); // not set on any script (yet)
+        public int Set { get { return _all - Missing.Count; } }
+
+        public KitSettings(Dictionary<string, string> flat, Dictionary<string, Dictionary<string, string>> byClass)
+        {
+            _flat = flat ?? new Dictionary<string, string>(); _byClass = byClass;
+            if (byClass == null) Missing.AddRange(_flat.Keys);
+            else foreach (var c in byClass) foreach (var k in c.Value.Keys) Missing.Add(c.Key + "." + k);
+            _all = Missing.Count;
+        }
+
+        /// <param name="set">(param, value) on this script; false = it has no such parameter or the value is not valid</param>
+        public void Apply(string scriptClass, Func<string, string, bool> set)
+        {
+            var mine = _flat;
+            if (_byClass != null && !_byClass.TryGetValue(scriptClass, out mine)) return;
+            foreach (var kv in mine) if (set(kv.Key, kv.Value)) Missing.Remove(_byClass != null ? scriptClass + "." + kv.Key : kv.Key);
+        }
+    }
+
+    /// <summary>Asking = VaM's "allow plugins from ...?" question is open; None = no script and no question (not compiled, denied, or not started yet).</summary>
+    public enum PluginState { None, Asking, Runs, Gone }
+
+    /// <summary>Work for plugins whose scripts do not run yet (a kit's settings, the hub's edits), in the order it came. It ends when
+    /// the plugin cannot start any more; a scene load drops all of it.</summary>
+    public sealed class WaitingPlugins<TPlugin> where TPlugin : class
+    {
+        private const int OwnFrames = 10;                    // the scripts finish their own start first
+        private const float NoScript = 10f, NoAnswer = 600f; // seconds
+        private sealed class Item { public TPlugin Plugin; public Func<PluginState> State; public Action<string> Work; public float Added, Quiet; public int Ran; }
+        private readonly List<Item> _items = new List<Item>();
+
+        public int Count { get { return _items.Count; } }
+        public void Clear() { _items.Clear(); }
+        public bool Has(TPlugin plugin) { foreach (var i in _items) if (i.Plugin == plugin) return true; return false; }
+
+        /// <param name="work">called once: null = the scripts run, else why they never will; no work = later work only waits behind this</param>
+        public void Add(TPlugin plugin, float now, Func<PluginState> state, Action<string> work)
+        {
+            _items.Add(new Item { Plugin = plugin, State = state, Work = work, Added = now, Quiet = now });
+        }
+
+        public void Tick(float now)
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var it = _items[i]; var s = it.State();
+                string why = null;
+                if (s == PluginState.Runs) { if (it.Ran++ < OwnFrames) continue; }
+                else if (s == PluginState.Gone) why = "the plugin was removed";
+                else if (s == PluginState.Asking)
+                {
+                    it.Quiet = now;
+                    if (now - it.Added < NoAnswer) continue;
+                    why = "VaM's question about the plugin was not answered";
+                }
+                else if (now - it.Quiet < NoScript) continue;
+                else why = "none of its scripts runs (not allowed, or see VaM's error log)";
+                _items.RemoveAt(i--);
+                if (it.Work != null) it.Work(why);
+            }
         }
     }
 

@@ -14,5 +14,8 @@ namespace VamPerf.Dlss
             int series = m.Success ? int.Parse(m.Groups[1].Value) : 0;
             return series >= 4 ? "Transformer45" : "Transformer";
         }
+
+        /// <summary>DLSS starts its history over: RealismStack raised the reset (a load, a camera jump), or the frame before did not go through DLSS.</summary>
+        public static bool NeedsReset(int mark, int lastMark, int frame, int lastEvaluated) { return mark != lastMark || frame - lastEvaluated > 1; }
     }
 }

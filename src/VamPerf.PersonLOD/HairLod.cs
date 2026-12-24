@@ -109,12 +109,7 @@ namespace VamPerf.PersonLOD
 
             float d;
             if (ForceDistanceM >= 0f) d = ForceDistanceM;
-            else
-            {
-                Vector3 cam;
-                if (!Viewer.Position(out cam)) return;
-                d = (h.Settings.StandsSettings.HeadCenterWorld - cam).magnitude;
-            }
+            else if (!Watched.Distance(new Bounds(h.Settings.StandsSettings.HeadCenterWorld, Vector3.zero), render.gameObject.layer, out d)) return;
             h.Distance = d;
             h.Far = d > (h.Far ? FarM * 0.9f : FarM);   // hysteresis: back to VaM's values only 10% closer than FarM
             if (!h.Far) Restore(h);

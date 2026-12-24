@@ -13,13 +13,14 @@ namespace VamPerf.CostScanner
     /// <summary>
     /// Cost Scanner (v0.2 task 8, off by default; a measuring tool): switches each atom of the loaded scene off and on again
     /// (VaM's own Atom.SetOn, restored afterwards), and in each state times identical renders of the current camera view
-    /// (copied camera at the same pose, 1920x1080, VaM's MSAA, each render forced to finish on the GPU by a 1-pixel readback):
-    /// GPU ms of the atom = median(on) - median(off). Each state's start is logged with seconds since the load, so CPU cost
-    /// can be read from the profiler's per-frame phases. Writes a ranked list to the log and
+    /// (copied camera at the same pose, 1920x1080, VaM's MSAA, each render forced to finish on the GPU by a 1-pixel readback).
+    /// "GPU ms" of the atom = render ms on - off: culling and submitting on the CPU plus the wait for the GPU, not GPU time alone.
+    /// Order per atom off - on - on - off, so a scene that slowly gets faster or slower falls out.
+    /// Each state's start is logged with seconds since the load, so CPU cost can be read from the profiler's per-frame phases. Writes a ranked list to the log and
     /// BepInEx\VamPerf\costscan_*.csv. Switching an atom off and on can disturb physics (a Person may settle again): scan
     /// a scene you can reload.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf CostScanner", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf CostScanner", "1.0.0")]
     public class CostScannerPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.costscanner";
@@ -39,7 +40,7 @@ namespace VamPerf.CostScanner
             }
             _key = Config.Bind("General", "ScanKey", new KeyboardShortcut(KeyCode.F12, KeyCode.LeftControl), "Press to scan the loaded scene now.");
             _after = Config.Bind("General", "ScanAfterSeconds", -1f, "Scan automatically this many seconds after each scene load; negative = only by the key.").Value;
-            _state = Config.Bind("General", "StateSeconds", 4f, new ConfigDescription("Seconds each atom stays off and then on (the first second is not timed).", new AcceptableValueRange<float>(1.5f, 20f))).Value;
+            _state = Config.Bind("General", "StateSeconds", 2.5f, new ConfigDescription("Seconds of each of the four states per atom, off - on - on - off (the first second after a switch is not timed).", new AcceptableValueRange<float>(1.5f, 20f))).Value;
             _max = Config.Bind("General", "MaxAtoms", 40, "Scan at most this many atoms (in scene order).").Value;
             _skip = Config.Bind("General", "SkipTypes", "CoreControl,PlayerNavigationPanel,VRController,UIButton,UIToggle,UISlider,UIText,UIPopup,WindowCamera,SubScene,Empty",
                 "Atom types never switched (VaM's core, UI and camera atoms; Empty atoms cost nothing).").Value.Split(',');
@@ -74,7 +75,7 @@ namespace VamPerf.CostScanner
             var atoms = new List<Atom>();
             foreach (var a in sc.GetAtoms())
                 if (a != null && a.on && Array.IndexOf(_skip, a.type) < 0 && atoms.Count < _max) atoms.Add(a);
-            Logger.LogInfo("cost scan: " + atoms.Count + " atoms, " + _state + " s off + " + _state + " s on each");
+            Logger.LogInfo("cost scan: " + atoms.Count + " atoms, " + _state + " s off, 2 x " + _state + " s on, " + _state + " s off each");
             var types = new StringBuilder("atom types VaM can add:");
             if (sc.atomPrefabs != null) foreach (var p in sc.atomPrefabs) if (p != null) types.Append(' ').Append(p.type);
             if (sc.atomAssets != null) foreach (var p in sc.atomAssets) if (p != null) types.Append(' ').Append(p.assetName).Append('(').Append(p.category).Append(')');
@@ -86,19 +87,21 @@ namespace VamPerf.CostScanner
                 {
                     if (sc == null || sc.isLoading) { Logger.LogWarning("cost scan stopped: a scene is loading"); break; }
                     if (a == null) continue;
-                    Mark(a, "off");
-                    a.SetOn(false); _offNow.Add(a);
-                    yield return Wait(1f);
-                    yield return new WaitForEndOfFrame(); // after VaM queued this frame's skin draws (DrawMesh)
-                    double gOff = GpuMs();
-                    yield return Wait(_state - 1f);
+                    double gOff = 0, gOn = 0;
+                    for (int s = 0; s < 4 && a != null && !sc.isLoading; s++)
+                    {
+                        bool on = s == 1 || s == 2;
+                        Mark(a, on ? "on" : "off");
+                        a.SetOn(on); if (on) _offNow.Remove(a); else _offNow.Add(a);
+                        yield return Wait(1f);
+                        yield return new WaitForEndOfFrame(); // after VaM queued this frame's skin draws (DrawMesh)
+                        if (on) gOn += GpuMs() / 2; else gOff += GpuMs() / 2;
+                        yield return Wait(_state - 1f);
+                    }
                     if (sc.isLoading || a == null) break; // the finally switches back what is still there
-                    Mark(a, "on");
+                    Mark(a, "end");
                     a.SetOn(true); _offNow.Remove(a);
-                    yield return Wait(1f);
-                    yield return new WaitForEndOfFrame();
-                    double gOn = GpuMs();
-                    yield return Wait(_state - 1f);
+                    yield return Wait(1f); // the atom is back before the next one is measured
                     rows.Add(new KeyValuePair<double, string>(gOn - gOff, a.uid + "," + a.type + "," + (gOn - gOff).ToString("F3", CultureInfo.InvariantCulture) + "," + gOn.ToString("F3", CultureInfo.InvariantCulture) + "," + gOff.ToString("F3", CultureInfo.InvariantCulture)));
                 }
             }
@@ -110,7 +113,7 @@ namespace VamPerf.CostScanner
             }
             rows.Sort((x, y) => y.Key.CompareTo(x.Key));
             var sb = new StringBuilder("uid,type,gpu_ms,render_on_ms,render_off_ms\n");
-            var log = new StringBuilder("cost scan, GPU ms per atom (render of the current view on - off, 1920x1080):");
+            var log = new StringBuilder("cost scan, GPU ms per atom (render of the current view on - off, CPU + GPU, 1920x1080):");
             foreach (var r in rows) { sb.Append(r.Value).Append('\n'); var p = r.Value.Split(','); log.Append(' ').Append(p[0]).Append('=').Append(p[2]); }
             string file = Path.Combine(Path.Combine(Paths.BepInExRootPath, "VamPerf"), "costscan_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".csv");
             try { Directory.CreateDirectory(Path.GetDirectoryName(file)); File.WriteAllText(file, sb.ToString()); } catch (Exception e) { Logger.LogWarning("cost scan: cannot write " + file + ": " + e.Message); }

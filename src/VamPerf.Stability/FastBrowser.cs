@@ -26,7 +26,7 @@ namespace VamPerf.Stability
         private sealed class State { public int Gen, StandInGen = -1, Cursor; public FileButton StandIn; public FileBrowser Fb; public List<FileBrowser.FileAndDirInfo> Pending; }
         private static readonly Dictionary<FileBrowser, State> States = new Dictionary<FileBrowser, State>();
         private static ManualLogSource _log;
-        private static bool _on, _bypass, _checked;
+        private static bool _on, _bypass, _checked, _looked;
         private static string _id;
         private static MethodInfo[] _patched;
         private static MethodInfo _create;
@@ -72,6 +72,17 @@ namespace VamPerf.Stability
             return null;
         }
 
+        // another plugin that changes the same methods (a file-browser speed-up of its own) wins
+        private static bool StandsDown()
+        {
+            string other = OtherOwner();
+            if (other == null) return false;
+            _on = false;
+            _log.LogWarning("fast browser: '" + other + "' already changes VaM's file browser: this part stays off");
+            StabilityPlugin.Report("FastBrowser", VamPerf.Shared.ModuleStatus.StoodDown, "'" + other + "' already changes VaM's file browser: left to it.");
+            return true;
+        }
+
         private static State Of(FileBrowser fb)
         {
             State st;
@@ -84,6 +95,7 @@ namespace VamPerf.Stability
             _on = false;
             _repair = true; // lists that still hold stand-ins are rebuilt by VaM itself in the next frame (Tick)
             _log.LogError("fast browser stopped for this session (VaM builds every button itself again): " + e);
+            StabilityPlugin.Report("FastBrowser", VamPerf.Shared.ModuleStatus.Failed, "Stopped for this session after an error; VaM builds its lists itself.");
         }
 
         // After a failure: every list that was built with stand-ins is built again by VaM's own UpdateFileList, now with the
@@ -111,13 +123,7 @@ namespace VamPerf.Stability
             if (!_on) return;
             try
             {
-                if (!_checked)
-                {
-                    // every plugin is loaded by now: another one that changes the same methods (a file-browser speed-up of its own) wins
-                    _checked = true;
-                    string other = OtherOwner();
-                    if (other != null) { _on = false; _log.LogWarning("fast browser: '" + other + "' already changes VaM's file browser: this part stays off"); return; }
-                }
+                if (!_checked) { _checked = true; if (StandsDown()) return; } // again at the first list: a plugin may have set its patches late
                 Of(__instance).Gen++;
             }
             catch (Exception e) { Fail(e); }
@@ -225,6 +231,8 @@ namespace VamPerf.Stability
         public static void Tick()
         {
             if (_repair) { try { Repair(); } catch (Exception e) { _log.LogWarning("fast browser: " + e.Message); } return; }
+            // the first frame VaM runs, every plugin is loaded: the status file is right also when no browser is ever opened
+            if (_on && !_looked) { _looked = true; try { if (StandsDown()) return; } catch (Exception e) { Fail(e); return; } }
             if (!_on || States.Count == 0) return;
             try
             {

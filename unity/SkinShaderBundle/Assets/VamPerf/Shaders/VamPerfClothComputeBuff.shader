@@ -1,4 +1,4 @@
-// cginc revision (Unity 2018.1 recompiles only when this file changes): v0.8: honour _AlphaAdjust -1 (Embody head hiding)
+// cginc revision (Unity 2018.1 recompiles only when this file changes): per-vertex lights on the tessellated zones; second directional light shadowed, clothing maps with their own tiling, translucency block switch; v0.8: honour _AlphaAdjust -1 (Embody head hiding)
 // VamPerf fabric shader for VaM's GPU-skinned clothing (replaces Custom/Subsurface/TransparentGlossNMNoCullSeparateAlphaComputeBuff
 // on worn clothing while [Cloth] Fabric sheen > 0; SkinShader's ClothSwap.cs). Lighting = VaM's own clothing response, which the
 // test sphere measured equal to its skin response (diffuse 1.00-1.02 at every angle, the same floor; sheen
@@ -38,9 +38,9 @@ Shader "VamPerf/ClothComputeBuff"
     // coverage = VaM's rule, measured (SkinShader [Test] ClothAlphaCheckAfterSeconds: an alpha ramp over black and white):
     // the ALPHA of the alpha map plus Alpha Adjust; the diffuse texture's alpha and the colour's alpha play no part (no alpha map =
     // white = opaque). Fully see-through parts are skipped (no depth, no shadow).
-    float VamClothAlpha(float2 uv)
+    float VamClothAlpha(float2 uv) // raw uv: the alpha map has its own tile / offset (VAM_MAP in VamPerfSkin.cginc)
     {
-        return saturate(tex2D(_AlphaTex, uv).a + _AlphaAdjust);
+        return saturate(tex2D(_AlphaTex, uv * _AlphaTex_ST.xy + _AlphaTex_ST.zw).a + _AlphaAdjust);
     }
     ENDCG
     SubShader
@@ -114,8 +114,6 @@ Shader "VamPerf/ClothComputeBuff"
 
             StructuredBuffer<float3> verts;
             StructuredBuffer<float3> normals;
-            sampler2D _MainTex; float4 _MainTex_ST;
-            fixed4 _Color;
 
             struct vin { float4 vertex; float3 normal; };
             struct v2f { V2F_SHADOW_CASTER; float2 uv : TEXCOORD1; };
@@ -127,7 +125,7 @@ Shader "VamPerf/ClothComputeBuff"
                 v.normal = normals[id];
                 v2f o;
                 TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
-                o.uv = TRANSFORM_TEX(uv, _MainTex);
+                o.uv = uv;
                 return o;
             }
 

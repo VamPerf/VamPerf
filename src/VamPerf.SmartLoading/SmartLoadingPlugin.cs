@@ -26,7 +26,7 @@ namespace VamPerf.SmartLoading
     /// Reads AppDomain data "VamPerf.Load.*" (Stability), "VamPerf.Skin.Ready" (SkinShader), "VamPerf.PluginTrust.Pending";
     /// each absent = not waited for. Nothing is saved with a scene; our objects are removed on exit.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf SmartLoading", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SmartLoading", "1.0.0")]
     public class SmartLoadingPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.smartloading";
@@ -472,6 +472,7 @@ namespace VamPerf.SmartLoading
             _os.Title = SceneTitle(_scene); _os.Creator = SceneCreator(_scene);
             _os.LoadStartMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
             _os.LastSeconds = _last.HasValue ? _last.Value : -1f; _os.FadeSeconds = _fadeSeconds.Value;
+            _os.MaxSeconds = _maxTotal.Value + 15f; // our own limit first; the overlay's only when VaM never comes back
             _os.Music = _music.Value.Trim(); _os.MusicVolume = _musicVolume.Value;
             _os.Shots = ShotsFor(_scene);
             _os.Thumb = "";

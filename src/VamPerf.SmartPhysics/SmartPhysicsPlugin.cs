@@ -16,7 +16,7 @@ namespace VamPerf.SmartPhysics
     /// - PhysicsLOD: a Person farther than FarMeters from the eye camera (or out of view) and not held gets FarIterations solver
     ///   iterations on its rigidbodies (each rigidbody's own value is kept and restored when it comes near again).
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf SmartPhysics", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SmartPhysics", "1.0.0")]
     public class SmartPhysicsPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.smartphysics";

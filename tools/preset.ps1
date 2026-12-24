@@ -16,7 +16,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $inv = [Globalization.CultureInfo]::InvariantCulture
-$data = Get-Content $File -Raw | ConvertFrom-Json
+$data = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
 $cfgDir = Join-Path $VamPath 'BepInEx\config'
 $moduleNames = @($data.modules.PSObject.Properties | ForEach-Object Name)
 
@@ -25,15 +25,22 @@ function Format-Value($v) { if ($v -is [bool]) { if ($v) { 'true' } else { 'fals
 # A value may depend on another module being on: { "value": X, "whenOn": "<module>", "otherwise": Y } = X while that module
 # is on, else Y. "On" = the preset itself switches that module on, or (when the preset does not name it) its config file
 # in the VaM folder says Enabled = true right now. (FasterTextures: on only together with the loading screen.)
+function Get-Now($module, $section, $key) {   # what the install's config file holds, $null = not set
+    $file = $data.modules.PSObject.Properties[$module]
+    if (-not $file) { return $null }
+    $path = Join-Path $cfgDir $file.Value; if (Test-Path -LiteralPath $path) { Get-CfgValue ([IO.File]::ReadAllText($path)) $section $key }
+}
+# { "value": X, "onlyIfNow": Y } = X, but only where the config file holds exactly Y: a preset takes back what Ultra had set (its sky, its pores),
+# while a value you chose yourself stays.
+# shortcut: a user who picked exactly Ultra's value by hand loses it too; telling them apart needs a record of who set a value.
+function Test-Applies($module, $section, $key, $v) { $v -isnot [pscustomobject] -or -not $v.PSObject.Properties['onlyIfNow'] -or (Get-Now $module $section $key) -ieq (Format-Value $v.onlyIfNow) }
 function Resolve-Value($preset, $v) {
+    if ($v -is [pscustomobject] -and $v.PSObject.Properties['onlyIfNow']) { return $v.value }
     if ($v -isnot [pscustomobject] -or -not $v.PSObject.Properties['whenOn']) { return $v }
     $dep = [string]$v.whenOn; $on = $false
     $inPreset = $preset.PSObject.Properties[$dep]
     if ($inPreset -and $inPreset.Value.PSObject.Properties['General'] -and $inPreset.Value.General.PSObject.Properties['Enabled']) { $on = [bool]$inPreset.Value.General.Enabled }
-    else {
-        $file = $data.modules.PSObject.Properties[$dep]
-        if ($file) { $path = Join-Path $cfgDir $file.Value; if (Test-Path $path) { $on = (Get-CfgValue ([string](Get-Content $path -Raw)) 'General' 'Enabled') -eq 'true' } }
-    }
+    else { $on = (Get-Now $dep 'General' 'Enabled') -eq 'true' }
     if ($on) { return $v.value } else { return $v.otherwise }
 }
 
@@ -46,7 +53,7 @@ function Get-PresetValues($name) {
     foreach ($m in $moduleNames) {
         $mod = $p.Value.PSObject.Properties[$m]
         if (-not $mod) { continue }
-        foreach ($sec in $mod.Value.PSObject.Properties) { foreach ($kv in $sec.Value.PSObject.Properties) { [void]$list.Add(@{ Module = $m; Section = $sec.Name; Key = $kv.Name; Value = (Format-Value (Resolve-Value $p.Value $kv.Value)) }) } }
+        foreach ($sec in $mod.Value.PSObject.Properties) { foreach ($kv in $sec.Value.PSObject.Properties) { if (Test-Applies $m $sec.Name $kv.Name $kv.Value) { [void]$list.Add(@{ Module = $m; Section = $sec.Name; Key = $kv.Name; Value = (Format-Value (Resolve-Value $p.Value $kv.Value)) }) } } }
     }
     # the skin look: the preset entry of the settings window + its five slider values
     $look = [string]$p.Value.skinLook
@@ -99,7 +106,7 @@ function Write-Flushed($path, [string]$text) {
     $tmp = "$path.tmp"
     $fs = [IO.File]::Open($tmp, 'Create', 'Write', 'None')
     try { $fs.Write($bytes, 0, $bytes.Length); $fs.Flush($true) } finally { $fs.Dispose() }
-    if (Test-Path $path) { [IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [IO.File]::Move($tmp, $path) }
+    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [IO.File]::Move($tmp, $path) }
 }
 
 if ($Mode -eq 'List') {
@@ -114,7 +121,7 @@ if ($Mode -eq 'Show') {
     "preset $Name, against the config files in $cfgDir"
     $rows = foreach ($v in $values) {
         $f = Join-Path $cfgDir $data.modules.($v.Module)
-        $now = if (Test-Path $f) { Get-CfgValue (Get-Content $f -Raw) $v.Section $v.Key } else { $null }
+        $now = if (Test-Path -LiteralPath $f) { Get-CfgValue (Get-Content -LiteralPath $f -Raw) $v.Section $v.Key } else { $null }
         [pscustomobject]@{ module = $v.Module; section = $v.Section; key = $v.Key; preset = $v.Value; now = $(if ($null -eq $now) { '(not set)' } else { $now }); same = $(if ($null -ne $now -and $now -ieq $v.Value) { '' } else { '<-' }) }
     }
     $rows | Format-Table -AutoSize
@@ -122,22 +129,22 @@ if ($Mode -eq 'Show') {
 }
 
 # ---- Apply ----
-if (-not (Test-Path (Join-Path $VamPath 'VaM.exe'))) { throw "$VamPath is not a VaM folder (no VaM.exe)" }
-if (-not (Test-Path $cfgDir)) { throw "$cfgDir not found: install BepInEx and start VaM once" }
-$here = (Resolve-Path $VamPath).Path.TrimEnd('\')
+if (-not (Test-Path -LiteralPath (Join-Path $VamPath 'VaM.exe'))) { throw "$VamPath is not a VaM folder (no VaM.exe)" }
+if (-not (Test-Path -LiteralPath $cfgDir)) { throw "$cfgDir not found: install BepInEx and start VaM once" }
+$here = (Resolve-Path -LiteralPath $VamPath).Path.TrimEnd('\')
 if (@(Get-Process VaM -ErrorAction SilentlyContinue | Where-Object { $p = try { $_.Path } catch { $null }; -not $p -or (Split-Path $p -Parent).TrimEnd('\') -ieq $here })) { throw "VaM is running from $VamPath`: close it first (it rewrites its config files)" }
 $backup = Join-Path $VamPath ("VamPerf_backup\" + (Get-Date -Format 'yyyyMMdd_HHmmss') + '\config')
 $changed = 0
 foreach ($m in @($values | ForEach-Object { $_.Module } | Select-Object -Unique)) {
     $f = Join-Path $cfgDir $data.modules.$m
-    $old = if (Test-Path $f) { [IO.File]::ReadAllText($f) } else { '' }
+    $old = if (Test-Path -LiteralPath $f) { [IO.File]::ReadAllText($f) } else { '' }
     $new = $old
     foreach ($v in $values | Where-Object { $_.Module -eq $m }) { $new = Set-CfgValue $new $v.Section $v.Key $v.Value }
     if ($new -eq $old) { "unchanged  $($data.modules.$m)"; continue }
-    if (Test-Path $f) { [IO.Directory]::CreateDirectory($backup) | Out-Null; Write-Flushed (Join-Path $backup (Split-Path $f -Leaf)) $old }
+    if (Test-Path -LiteralPath $f) { [IO.Directory]::CreateDirectory($backup) | Out-Null; Write-Flushed (Join-Path $backup (Split-Path $f -Leaf)) $old }
     Write-Flushed $f $new
     $changed++
     "written    $($data.modules.$m)"
 }
-if ($changed -and (Test-Path $backup)) { "the files as they were: $backup" }
+if ($changed -and (Test-Path -LiteralPath $backup)) { "the files as they were: $backup" }
 "preset $Name applied ($changed files changed). It takes effect at the next start of VaM."

@@ -16,7 +16,7 @@ namespace VamPerf.CpuBoost
     /// target is not as expected stays off; a part that MisIV already covers stands down by itself.
     /// A part registers with StartPart(name, create) (not "Start": Unity would take it for its message): create may patch with Harmony, and may return a per-frame tick and a stop.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf CpuBoost", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf CpuBoost", "1.0.0")]
     public class CpuBoostPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.cpuboost";
@@ -40,7 +40,7 @@ namespace VamPerf.CpuBoost
             // ---- Person creation (VaM's own result, measured ~1 s per first load of 2 Persons). MisIV replaces
             // Assembly-CSharp and advertises fast clothing / hair / morph tabs: on a non-vanilla build these stand down.
             bool vanilla = Compat.IsVanilla;
-            if (Config.Bind("Parts", "PickerUi", false, "Person creation: VaM rebuilds the clothing / hair pickers of a Person 4 times while building it, although nobody opened them; skipped until a picker is first shown (VaM builds it then, from the same data). Stands down on a non-vanilla Assembly-CSharp, except MisIV 2.2.2 with OnMisIV. " + Restart).Value)
+            if (Config.Bind("Parts", "PickerUi", false, "Person creation: VaM rebuilds the clothing / hair pickers of a Person 4 times while building it, although nobody opened them; skipped until a picker is first shown (VaM builds it then, from the same data). Stands down on a non-vanilla Assembly-CSharp (MisIV). " + Restart).Value)
                 if (vanilla) StartPart("PickerUi", () => { PersonBuild.Apply(Harmony, Logger, true, false); return new Part { Stop = () => PersonBuild.PickerUiOn = false }; }); else StandDown("PickerUi", "VaM's Assembly-CSharp is not the vanilla build (MisIV?): left to it.");
             if (Config.Bind("Parts", "MorphInitOnce", false, "Person creation: each morph is set up once instead of twice while its morph bank loads. Stands down on a non-vanilla Assembly-CSharp. " + Restart).Value)
                 if (vanilla) StartPart("MorphInitOnce", () => { PersonBuild.Apply(Harmony, Logger, false, true); return new Part { Stop = () => PersonBuild.MorphInitOnceOn = false }; }); else StandDown("MorphInitOnce", "VaM's Assembly-CSharp is not the vanilla build (MisIV?): left to it.");
@@ -48,6 +48,8 @@ namespace VamPerf.CpuBoost
             if (Config.Bind("Parts", "SoftBodyLod", false, "Physics LOD: a Person's soft body (breasts / glutes) is switched off while the Person is idle (not possessed, grabbed, touched or touching anyone) and no camera can see it; it is back before the Person comes into view (VaM resets it: no jiggle burst). " + Restart).Value)
                 StartPart("SoftBodyLod", () =>
                 {
+                    SoftBodyLod.Apply(Harmony, Logger);
+                    SoftBodyLod.ReturnCheck = Config.Bind("Test", "SoftBodyReturnCheck", "Off", new BepInEx.Configuration.ConfigDescription("Test only: Count = when a soft body comes back, log how many of the Person's hair / cloth simulators were restarted with it (should be 0); VaMReset = the same with VaM's whole reset left in, to compare against. " + Restart, new BepInEx.Configuration.AcceptableValueList<string>("Off", "Count", "VaMReset"))).Value;
                     var watch = PersonWatch.Get();
                     watch.InteractionScripts = Config.Bind("SoftBodyLOD", "InteractionScripts", "BodyLanguage", "A Person running a plugin whose name contains one of these words always keeps full physics (comma separated). " + Restart).Value;
                     var s = new SoftBodyLod(Logger, watch)
@@ -95,7 +97,7 @@ namespace VamPerf.CpuBoost
             bool onMisIV = Compat.IsMisIV222 && Config.Bind("PersistentSkinDraw", "OnMisIV", true, "Also run next to MisIV's VaM Patch 2.2.2 (its exact build, recognised by hash; checked with 4 and 6 Persons: same look, same fps as MisIV alone). Other non-vanilla builds: always off." + Restart).Value;
             if (Config.Bind("Parts", "PersistentSkinDraw", false, "No measured gain (4 Persons: same fps, same garbage): the skin and clothing / hair of every Person are drawn by persistent renderers instead of VaM's per-frame Graphics.DrawMesh calls. VaM still decides every zone, material and shadow each frame. Stands down on a non-vanilla Assembly-CSharp, except MisIV 2.2.2 with OnMisIV. " + Restart).Value)
                 if (!vanilla && !onMisIV) StandDown("PersistentSkinDraw", Compat.IsMisIV222 ? "Next to MisIV's patch it runs only with [PersistentSkinDraw] OnMisIV." : "VaM's Assembly-CSharp is an unknown non-vanilla build."); else
-                StartPart("PersistentSkinDraw", () => { var d = new PersistentDraw(Logger); d.Apply(Harmony); if (Config.Bind("PersistentSkinDraw", "Handles", false, "Also the control handles VaM draws in edit mode. " + Restart).Value) d.ApplyHandles(Harmony); return new Part { Tick = d.Tick, Stop = d.Stop }; });
+                StartPart("PersistentSkinDraw", () => { var d = new PersistentDraw(Logger); d.Apply(Harmony); if (Config.Bind("PersistentSkinDraw", "Handles", false, "Also the control handles VaM draws in edit mode. " + Restart).Value) try { d.ApplyHandles(Harmony); } catch { d.Stop(); throw; } return new Part { Tick = d.Tick, Stop = d.Stop }; });
             if (!vanilla && onMisIV && _parts.Exists(p => p.Name == "PersistentSkinDraw")) _status.Part("PersistentSkinDraw", VamPerf.Shared.ModuleStatus.Running, MisIVNote);
             var names = new List<string>();
             if (Config.Bind("Parts", "StaticAtoms", false, "EXPERIMENT (small physics saving, ~0.1 ms per frame: Produce 69, 175 of ~300 atoms frozen, 3 off / 3 on): in Play mode, the controller and motion-path scripts of atoms that are not Persons and have not moved for a few seconds are switched off (furniture, props, idle CUAs, empty atoms); woken the moment anything moves, grabs, selects, switches on or resets the atom, at a load and in Edit mode. Plugins and the atoms' own scripts keep running. " + Restart).Value)

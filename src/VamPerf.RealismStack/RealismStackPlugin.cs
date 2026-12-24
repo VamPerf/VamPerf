@@ -22,7 +22,7 @@ namespace VamPerf.RealismStack
     /// pass works per eye (that eye's projection, view and depth half; nothing crosses the seam); single-pass instanced is
     /// not supported (logged, nothing attached). VaM's own camera settings come back when a slot or the module is switched off.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf RealismStack", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf RealismStack", "1.0.0")]
     public class RealismStackPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.realismstack";
@@ -379,7 +379,8 @@ namespace VamPerf.RealismStack
         {
             string k = (ao ? "A" : "") + (grade ? "G" : "") + (fxaa ? "F" : "") + (sharp ? "S" : "") + (contact ? "C" : "") + (motion ? "M" : "") + (motionDebug ? "D" : "");
             if (k == key) return;
-            foreach (var b in ours) if (b != null) DestroyImmediate(b);
+            Behaviour keep = null; // the motion pass stays when only another slot changes: DLSS would get a frame without vectors and show its raw low-resolution input
+            foreach (var b in ours) if (motion && b is RealismMotionPass) keep = b; else if (b != null) DestroyImmediate(b);
             ours.Clear();
             if (ppb != null) { DestroyImmediate(ppb); ppb = null; }
             if (fxaa && cam.GetComponent<PostProcessingBehaviour>() != null) { Logger.LogWarning("RealismStack: the camera already has a PostProcessingBehaviour (not ours): no FXAA"); fxaa = false; }
@@ -397,7 +398,7 @@ namespace VamPerf.RealismStack
             }
             if (sharp) ours.Add(cam.gameObject.AddComponent<RealismSharpenPass>());
             if (contact) ours.Add(cam.gameObject.AddComponent<RealismContactPass>());
-            if (motion) ours.Add(cam.gameObject.AddComponent<RealismMotionPass>());
+            if (motion) ours.Add(keep != null ? keep : cam.gameObject.AddComponent<RealismMotionPass>());
             if (motion && _mvChecks.Count > 0) ours.Add(cam.gameObject.AddComponent<RealismMotionCheck>());
             if (motionDebug) ours.Add(cam.gameObject.AddComponent<RealismMotionDebug>()); // last: draws over the finished picture
             key = k;

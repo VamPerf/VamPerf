@@ -17,7 +17,7 @@ namespace VamPerf.PersonLOD
     ///   HairLOD                : fewer, thicker hair strands when far; slower hair simulation when the hair is not drawn
     ///                            (HairLod.cs). Off by default until its effect is measured.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf PersonLOD", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf PersonLOD", "1.0.0")]
     public class PersonLodPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.personlod";
@@ -123,11 +123,18 @@ namespace VamPerf.PersonLOD
             SmoothPlain.ForceDistanceM = _force.Value;
             SmoothPlain.On = _smooth.Value;
             if (!SmoothPlain.On) SmoothPlain.Clear();
-            _forcedNow = float.NaN;
-            _status.Part("TightBounds", PersonBounds.On ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.Off);
-            _status.Part("TessellationByDistance", TessDistance.On ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.Off);
-            _status.Part("HairLOD", HairLod.On ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.Off);
-            _status.Part("SmoothPlainZones", SmoothPlain.On ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.Off, SmoothPlain.On ? "Drawn by VamPerf SkinShader: its [Skin] SmoothPlainZones must be on too." : "");   // the timed test steps (ForceDistanceSteps) take over again in the next frame
+            _forcedNow = float.NaN;   // the timed test steps (ForceDistanceSteps) take over again in the next frame
+            Report("TightBounds", PersonBounds.On, PersonBounds.SkinHook);
+            Report("TessellationByDistance", TessDistance.On, PersonBounds.SkinHook);
+            Report("HairLOD", HairLod.On, PersonBounds.HairHook);
+            Report("SmoothPlainZones", SmoothPlain.On, PersonBounds.SkinHook, "Drawn by VamPerf SkinShader: its [Skin] SmoothPlainZones must be on too.");
+        }
+
+        private void Report(string part, bool on, bool hooked, string note = "")
+        {
+            if (!on) _status.Part(part, VamPerf.Shared.ModuleStatus.Off);
+            else if (hooked) _status.Part(part, VamPerf.Shared.ModuleStatus.Running, note);
+            else _status.Part(part, VamPerf.Shared.ModuleStatus.Failed, "VaM's draw method is not as expected in this build: this part does nothing.");
         }
 
         private float _nextLightNote;

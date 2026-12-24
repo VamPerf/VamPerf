@@ -27,6 +27,9 @@ public static class VamPerfBuild
             foreach (var guid in AssetDatabase.FindAssets("t:Shader t:ComputeShader", new[] { "Assets/VamPerf" }))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
+                // Unity 2018.1 does not notice a change in an included .cginc: reimport every shader (unchanged variants come from the shader
+                // cache), and ForceRebuildAssetBundle below writes the bundles whatever Unity thinks changed
+                AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceUpdate);
                 AssetImporter.GetAtPath(path).assetBundleName = path.Contains("/Realism/") ? RealismBundle : BundleName;
             }
             // VAMPERF_PROBE (calibration probes, test only) is a shader_feature: its variants are built only when a material in
@@ -50,9 +53,9 @@ public static class VamPerfBuild
                 Debug.Log("VamPerfBuild: probe variants included (test build)");
             }
             AssetDatabase.SaveAssets();
-            string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../../bundles"));
+            string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, probe ? "../../bundles/probe" : "../../bundles")); // a test build never lies where the installer looks
             Directory.CreateDirectory(outDir);
-            ok = BuildPipeline.BuildAssetBundles(outDir, BuildAssetBundleOptions.ChunkBasedCompression, BuildTarget.StandaloneWindows64) != null;
+            ok = BuildPipeline.BuildAssetBundles(outDir, BuildAssetBundleOptions.ChunkBasedCompression | BuildAssetBundleOptions.ForceRebuildAssetBundle, BuildTarget.StandaloneWindows64) != null;
             if (ok) Debug.Log("VamPerfBuild: built " + Path.Combine(outDir, BundleName));
         }
         finally

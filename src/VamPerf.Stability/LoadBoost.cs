@@ -16,22 +16,37 @@ namespace VamPerf.Stability
     internal sealed class LoadBoost
     {
         private bool _raised;
-        private ThreadPriority _old;
 
         /// <summary>The start of SuperController.LoadCo (prefix), or the first frame of a load when the hook is missing.</summary>
         public void OnLoadStart()
         {
             if (_raised) return;
-            _old = Application.backgroundLoadingPriority;
-            Application.backgroundLoadingPriority = ThreadPriority.High;
+            LoadPriority.Raise();
             _raised = true;
         }
 
         public void OnLoadEnd()
         {
             if (!_raised) return;
-            Application.backgroundLoadingPriority = _old;
+            LoadPriority.Release();
             _raised = false;
         }
+    }
+
+    /// <summary>The one owner of Unity's background loading priority: High while FasterLoad or PreloadAtomAssets wants it, and the value from
+    /// before when the last of them lets go (each once saved the other's High as "before": it then stayed for the session).</summary>
+    internal static class LoadPriority
+    {
+        private static int _users;
+        private static ThreadPriority _before;
+
+        public static void Raise()
+        {
+            if (_users++ > 0) return;
+            _before = Application.backgroundLoadingPriority;
+            Application.backgroundLoadingPriority = ThreadPriority.High;
+        }
+
+        public static void Release() { if (--_users == 0) Application.backgroundLoadingPriority = _before; }
     }
 }

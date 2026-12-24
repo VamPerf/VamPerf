@@ -56,9 +56,25 @@ namespace VamPerf.Profiler
         {
             if (StartAfter < 0) return;
             _loadedAt = Time.realtimeSinceStartup;
-            _start = _loadedAt + StartAfter;
+            _start = SceneOverlay.Path == "" ? _loadedAt + StartAfter : float.MaxValue; // with an overlay: OverlayReady
             _end = _start + Length;
         }
+
+        /// <summary>The scene overlay's atoms are there: the window that waited for them starts, not before 'from'.</summary>
+        public static void OverlayReady(float from)
+        {
+            if (_start != float.MaxValue) return;
+            float planned = _loadedAt + StartAfter;
+            _start = Math.Max(planned, from);
+            _end = _start + Length;
+            if (_start > planned) Log(string.Format(System.Globalization.CultureInfo.InvariantCulture, "measuring window moved {0:F1} s later: it starts 5 s after the scene overlay's last atom", _start - planned));
+        }
+
+        /// <summary>A window is still to come or running.</summary>
+        internal static bool Pending => _start >= 0f;
+
+        /// <summary>VaM quits: a window that still runs is written as far as it got.</summary>
+        public static void End() { Close(); _start = -1f; }
 
         internal static void BeginFrameIfNeeded(long now)
         {
@@ -105,7 +121,7 @@ namespace VamPerf.Profiler
                 var file = Path.Combine(ProfilerPlugin.OutDir, "phases_" + _stamp + ".csv");
                 _csv = new StreamWriter(file);
                 FrameDetail.SerialStart();
-                _csv.WriteLine("frame_ms,steps,sync_ms,fixed_ms,physics_ms,update_ms,late_ms,render_ms,plugins_ms,other_ms,cap_ms,work_ms,t_s,gc,alloc_kb"); // t_s: seconds since the scene load; gc: collections in this frame; alloc_kb: Mono heap growth in this frame (frames without a collection)
+                _csv.WriteLine("frame_ms,steps,sync_ms,fixed_ms,physics_ms,update_ms,late_ms,render_ms,plugins_ms,other_ms,cap_ms,work_ms,t_s,gc,alloc_kb,shot"); // t_s: seconds since the scene load; gc: collections in this frame; alloc_kb: Mono heap growth in this frame (frames without a collection); shot: 1 = the profiler's own view shot was taken in this frame or the one before (1-3 s)
             }
             // GC per frame (CpuBoost): collections and how much the Mono heap grew = what this frame allocated
             int gcNow = GC.CollectionCount(0); int gcs = _prevGc < 0 ? 0 : gcNow - _prevGc; _prevGc = gcNow;
@@ -115,9 +131,9 @@ namespace VamPerf.Profiler
             long sync = FrameFirst - EndOfPrevFrame - cap;
             long other = total - cap - sync - Fixed - Physics - Update - Late - Render;
             _csv.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                "{0:F3},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3},{13},{14:F1}",
+                "{0:F3},{1},{2:F3},{3:F3},{4:F3},{5:F3},{6:F3},{7:F3},{8:F3},{9:F3},{10:F3},{11:F3},{12:F3},{13},{14:F1},{15}",
                 total * TickMs, Steps, sync * TickMs, Fixed * TickMs, Physics * TickMs, Update * TickMs, Late * TickMs,
-                Render * TickMs, Plugins * TickMs, other * TickMs, cap * TickMs, (total - cap) * TickMs, t - _loadedAt, gcs, gcs > 0 || _prevHeap < 0 ? 0.0 : (heap - _prevHeap) / 1024.0));
+                Render * TickMs, Plugins * TickMs, other * TickMs, cap * TickMs, (total - cap) * TickMs, t - _loadedAt, gcs, gcs > 0 || _prevHeap < 0 ? 0.0 : (heap - _prevHeap) / 1024.0, Time.frameCount - ViewShots.ShotFrame <= 1 ? 1 : 0));
             _prevHeap = heap;
             FrameDetail.EndFrame(Update * TickMs, total * TickMs, Steps);
         }

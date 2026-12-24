@@ -27,7 +27,7 @@ namespace VamPerf.CpuBoost
             public List<JSONStorableBool> Timelines = new List<JSONStorableBool>(); // its Timeline plugins' "Is Playing" (busy while one plays)
             public string Busy;    // why it is busy (null = idle)
             public string SeenBy;  // what sees it (null = unseen)
-            public float Dist;     // metres from the viewer to its box
+            public float Dist;     // metres to its box from the viewer or a nearer camera that draws it
             public bool Idle { get { return Busy == null; } }
             public bool Seen { get { return SeenBy != null; } }
         }
@@ -42,6 +42,7 @@ namespace VamPerf.CpuBoost
         private readonly Plane[] _planes = new Plane[6];
         private readonly List<MirrorReflection> _mirrors = new List<MirrorReflection>();
         private readonly List<Light> _lights = new List<Light>();
+        private readonly Dictionary<Atom, CustomUnityAssetLoader> _loaders = new Dictionary<Atom, CustomUnityAssetLoader>();
 
         public Info Find(Atom a) { foreach (var p in _persons) if (p.Atom == a) return p; return null; }
 
@@ -64,13 +65,15 @@ namespace VamPerf.CpuBoost
                 if (p.Atom == null) continue;
                 p.Busy = Busy(sc, p);
                 p.SeenBy = mirror ? "a mirror" : Seen(cams, p.Box, p.LayerMask) ?? ShadowSeen(cams, p.Core, p.LayerMask);
-                p.Dist = Mathf.Sqrt(p.Box.SqrDistance(eye));
+                float d2 = p.Box.SqrDistance(eye);
+                foreach (var c in cams) if ((c.cullingMask & p.LayerMask) != 0) d2 = Mathf.Min(d2, p.Box.SqrDistance(c.transform.position));
+                p.Dist = Mathf.Sqrt(d2);
             }
             Version++;
             return true;
         }
 
-        public void Clear() { _persons.Clear(); _mirrors.Clear(); _lights.Clear(); _nextScan = 0f; _atomSig = -1; ScanVersion++; Version++; }
+        public void Clear() { _persons.Clear(); _mirrors.Clear(); _lights.Clear(); _loaders.Clear(); _nextScan = 0f; _atomSig = -1; ScanVersion++; Version++; }
 
         private void Scan(SuperController sc)
         {
@@ -103,7 +106,15 @@ namespace VamPerf.CpuBoost
             // mirrors + lights: searched only when the scene's atoms change (FindObjectsOfType every 2 s scans every object); the
             // signature covers a delete + an add within one scan
             int sig = 17;
-            foreach (var a in sc.GetAtoms()) sig = unchecked(sig * 31 + (a != null ? a.GetInstanceID() : 0));
+            foreach (var a in sc.GetAtoms())
+            {
+                sig = unchecked(sig * 31 + (a != null ? a.GetInstanceID() : 0));
+                if (a == null || a.type != "CustomUnityAsset") continue;
+                // its object, with any light or mirror in it, comes under the loader once the bundle is read, long after the atom
+                CustomUnityAssetLoader l;
+                if (!_loaders.TryGetValue(a, out l)) _loaders[a] = l = a.GetComponentInChildren<CustomUnityAssetLoader>(true);
+                if (l != null) for (int i = 0; i < l.transform.childCount; i++) sig = unchecked(sig * 31 + l.transform.GetChild(i).GetInstanceID());
+            }
             if (sig != _atomSig)
             {
                 _atomSig = sig;

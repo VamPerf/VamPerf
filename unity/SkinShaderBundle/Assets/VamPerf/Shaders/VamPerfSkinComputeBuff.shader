@@ -1,4 +1,4 @@
-// cginc revision (Unity 2018.1 recompiles only when this file changes): v0.8: honour _AlphaAdjust -1 (Embody head hiding)
+// cginc revision (Unity 2018.1 recompiles only when this file changes): per-vertex lights on the tessellated zones; second directional light shadowed, clothing maps with their own tiling, translucency block switch; v0.8: honour _AlphaAdjust -1 (Embody head hiding)
 // VamPerf skin shader v1 for VaM's GPU-skinned skin (replaces Custom/Subsurface/GlossNMCullComputeBuff). Lighting and
 // the fragment programs: VamPerfSkin.cginc (shared with the tessellated twin VamPerfSkinTessComputeBuff.shader).
 // Forward rendering like VaM: ForwardBase (ambient, vertex lights, main directional light) + ForwardAdd per pixel light.

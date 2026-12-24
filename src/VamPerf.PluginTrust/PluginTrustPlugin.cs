@@ -20,11 +20,11 @@ namespace VamPerf.PluginTrust
     /// while the scene loads. With PluginTrust the requests of a load are collected into ONE panel in VaM's own confirm area
     /// (world space: monitor and headset, clickable while the loading screen is up): Allow All / Deny All, each This Time or
     /// Always (Always = VaM's own per-package pluginsAlwaysEnabled / pluginsAlwaysDisabled, set by VaM's own callbacks), or
-    /// Choose Per Package (VaM's own panel for each). Settings window: "Trust all my installed packages" (+ undo of exactly
-    /// those). AutoAcceptAllPlugins (OFF by default) allows every plugin once without asking. Plugin network access is never
+    /// Choose Per Package (VaM's own panel for each). Settings window: "Trust all my installed packages" (+ undo of those and
+    /// their newer versions). AutoAcceptAllPlugins (OFF by default) allows every plugin once without asking. Plugin network access is never
     /// touched (VaM's own User Preference). Any error: VaM's own prompt as usual.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf PluginTrust", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf PluginTrust", "1.0.0")]
     public class PluginTrustPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.plugintrust";
@@ -86,7 +86,7 @@ namespace VamPerf.PluginTrust
             _autoAccept.SettingChanged += (s, e) => { _queue.AutoAcceptAll = _autoAccept.Value; if (_autoAccept.Value) Logger.LogWarning("PluginTrust: AutoAcceptAllPlugins switched ON: plugins will run without asking"); };
             Config.Bind("Packages", "Trust all my installed packages", "", new ConfigDescription(
                 "Sets VaM's own 'plugins always enabled' preference on every installed package that has plugins and that you have not set to 'always deny'. " +
-                "Only for packages you trust. The packages changed are recorded; 'Undo' sets exactly those back.", null,
+                "Only for packages you trust. The packages changed are recorded; 'Undo' sets those and newer versions of them back.", null,
                 new ConfigurationManagerAttributes { CustomDrawer = DrawTrustButtons, HideDefaultButton = true }));
             _trustAllFile = Config.Bind("Packages", "TrustAllAtNextStart", false, "For editing this file without the settings window: true = do 'Trust all my installed packages' once at the next start (then false again).");
             _dryRun = Config.Bind("Test", "TrustAllDryRun", false, "Test only: 'Trust all' only logs which packages it would change.");
@@ -255,6 +255,7 @@ namespace VamPerf.PluginTrust
         {
             var done = _queue.Decide(a, token);
             Logger.LogInfo("PluginTrust: " + a + " for " + done.Count + " plugin request(s) of list " + token + (_queue.Pending.Count > 0 ? ", " + _queue.Pending.Count + " still waiting" : ""));
+            _queue.Fits = TrustQueue<Req>.MaxShown; // the next list is measured anew
             if (_queue.Pending.Count == 0) ClosePanel(); else RefreshPanel();
             foreach (var kv in done) Apply(kv.Key, kv.Value);
         }
@@ -375,18 +376,38 @@ namespace VamPerf.PluginTrust
             }
         }
 
-        // the panel shows exactly the list of the current token (at most TrustQueue.MaxShown names; the rest comes next)
+        // the panel shows exactly the list of the current token (the names that fit, at most TrustQueue.MaxShown; the rest comes next)
         private void RefreshPanel()
         {
             if (_panelText == null) return;
-            string[] shown; int was = _panelToken; _panelToken = _queue.Publish(out shown);
-            int more = _queue.PendingPackages.Count - shown.Length;
-            string list = string.Join(", ", shown);
-            _panelText.text = "This scene wants to run plugins from " + shown.Length + (shown.Length == 1 ? " package" : " packages") + ":\n" + list +
-                (more > 0 ? "\n(" + more + " more package(s) asked next)" : "") +
-                "\nOnly allow if you trust their source. 'Always' is remembered per package (VaM's own setting); 'Choose Each' asks per package.";
+            string[] shown; int was = _panelToken, more; string list;
+            for (; ; _queue.Fits = shown.Length - 1) // a name the panel would cut off goes to the next list: nobody allows what he cannot read
+            {
+                _panelToken = _queue.Publish(out shown);
+                more = _queue.PendingPackages.Count - shown.Length;
+                list = string.Join(", ", shown);
+                _panelText.text = "This scene wants to run plugins from " + shown.Length + (shown.Length == 1 ? " package" : " packages") + ":\n" + list +
+                    (more > 0 ? "\n(" + more + " more package(s) asked next)" : "") +
+                    "\nOnly allow if you trust their source. 'Always' is remembered per package (VaM's own setting); 'Choose Each' asks per package.";
+                if (shown.Length <= 1 || !TextCut(shown.Length)) break;
+            }
             _shownList.Show(_panelToken, Time.frameCount, Time.realtimeSinceStartup);
             if (_panelToken != was) Logger.LogInfo("PluginTrust: waiting for an answer (list " + _panelToken + "): " + list + (more > 0 ? " (+" + more + " next)" : ""));
+        }
+
+        // whether VaM's panel cuts its text off (after layout; an unknown size = no)
+        private bool TextCut(int names)
+        {
+            try
+            {
+                var area = _panel.transform.parent as RectTransform;
+                if (area != null) LayoutRebuilder.ForceRebuildLayoutImmediate(area);
+                float has = _panelText.rectTransform.rect.height, needs = _panelText.preferredHeight;
+                if (has <= 1f || needs <= has + 1f) return false;
+                Logger.LogInfo("PluginTrust: " + names + " package names need a text height of " + needs.ToString("0") + ", VaM's panel has " + has.ToString("0") + ": one fewer in this list");
+                return true;
+            }
+            catch (Exception) { return false; } // measuring never stops an answer
         }
 
         private static void Label(Button b, string text)
@@ -404,7 +425,7 @@ namespace VamPerf.PluginTrust
             if (_flag != null) { _flag.Raise(); _flag = null; }
         }
 
-        // ---- "Trust all my installed packages" (+ undo of exactly those) ----
+        // ---- "Trust all my installed packages" (+ undo of those and their newer versions) ----
         private void DrawTrustButtons(ConfigEntryBase entry)
         {
             // a second click within 6 s confirms (one click wrote VaM's preference for every installed package)
@@ -430,17 +451,18 @@ namespace VamPerf.PluginTrust
             try
             {
                 if (FileManager.singleton == null) return;
-                var changed = new List<string>(); var targets = new List<VarPackage>(); int deniedKept = 0, already = 0;
+                var changed = new List<string>(); var before = new List<string>(); var targets = new List<VarPackage>(); int deniedKept = 0, already = 0;
                 foreach (var vp in FileManager.GetPackages())
                 {
                     if (vp == null || !vp.HasMatchingDirectories("Custom/Scripts")) continue; // VaM's own "has plugins" test
                     if (vp.PluginsAlwaysDisabled) { deniedKept++; continue; }                // the user's explicit "always deny" stays
-                    if (vp.PluginsAlwaysEnabled) { already++; continue; }
+                    if (vp.PluginsAlwaysEnabled) { already++; before.Add("=" + vp.Uid); continue; }
                     targets.Add(vp); changed.Add(vp.Uid);
                 }
                 if (!_dryRun.Value && changed.Count > 0)
                 {
                     var lines = new List<string>(ReadRecord());
+                    if (lines.Count == 0) lines.AddRange(before); // not on a second "Trust all": what the first one trusted would count as trusted before
                     foreach (var u in changed) if (!lines.Contains(u)) lines.Add(u);
                     WriteRecord(lines);
                     foreach (var vp in targets) vp.PluginsAlwaysEnabled = true;                // VaM writes its own prefs file
@@ -457,14 +479,12 @@ namespace VamPerf.PluginTrust
             try
             {
                 if (!File.Exists(_recordFile) || FileManager.singleton == null) { Logger.LogInfo("PluginTrust: nothing to undo"); return; }
-                int n = 0; var kept = new List<string>();
-                foreach (var line in ReadRecord())
-                {
-                    var vp = FileManager.GetPackage(line);
-                    if (vp == null) { kept.Add(line); continue; }               // not installed now: undone when it is back
-                    if (vp.PluginsAlwaysEnabled) { vp.PluginsAlwaysEnabled = false; n++; }
-                }
-                if (kept.Count > 0) WriteRecord(kept); else File.Delete(_recordFile);
+                int n = 0; var kept = new List<string>(); var record = ReadRecord();
+                foreach (var vp in FileManager.GetPackages())
+                    if (vp != null && vp.PluginsAlwaysEnabled && TrustRecord.Undoes(record, vp.Uid)) { vp.PluginsAlwaysEnabled = false; n++; }
+                foreach (var line in record) if (line[0] != '=' && FileManager.GetPackage(line) == null) kept.Add(line); // not installed now: undone when it is back
+                if (kept.Count > 0) { var lines = new List<string>(kept); foreach (var line in record) if (line[0] == '=') lines.Add(line); WriteRecord(lines); }
+                else File.Delete(_recordFile);
                 Logger.LogInfo("PluginTrust: undo trust all -> " + n + " package(s) back to asking" + (kept.Count > 0 ? ", " + kept.Count + " not installed now (kept in the record: " + string.Join(", ", kept.ToArray()) + ")" : ""));
             }
             catch (Exception e) { Logger.LogWarning("PluginTrust: undo trust all failed: " + e.Message); }

@@ -215,6 +215,42 @@ internal static class Program
             Eq(0, q.Decide(TrustAction.AllowAlways, t).Count, "a second click on the answered list");
             Eq(true, q.Publish(out sh) != t, "a new question is a new list");
         });
+        // a click right after an answered list was replaced must not go to the answered one again
+        Test("ShownList_AnAnsweredListIsNeverTheOneBefore", () =>
+        {
+            var s = new ShownList();
+            s.Show(1, 10, 0.0); s.Show(1, 11, 0.02);
+            s.Answered(s.ForClick(60, 1.0));                            // list 1 answered
+            s.Show(2, 100, 5.0); s.Show(2, 101, 5.02);
+            Eq(-1, s.ForClick(103, 5.1), "list 2 just shown: ignored, not sent to list 1");
+            Eq(2, s.ForClick(130, 5.6), "list 2 on screen long enough");
+            s.Show(3, 200, 9.0); s.Show(3, 201, 9.02);
+            Eq(2, s.ForClick(203, 9.1), "aimed at list 2"); s.Answered(2);
+            Eq(-1, s.ForClick(204, 9.2), "list 2 is answered now"); Eq(3, s.ForClick(240, 9.6), "list 3 still waits");
+            s.Answered(3); s.Show(3, 241, 9.7); s.Show(3, 242, 9.72);   // the same list again (its answer got lost)
+            Eq(-1, s.ForClick(244, 9.8), "shown again"); Eq(3, s.ForClick(300, 10.3), "can be answered again");
+        });
+        // names that do not fit on the panel are not part of the list, so an answer never covers them
+        Test("Shown_FewerWhenTheyDoNotFit_IsItsOwnList", () =>
+        {
+            var q = new TrustQueue<int>(); string[] sh;
+            for (int i = 0; i < 6; i++) q.OnRequest("P.p." + i, i);
+            int t = q.Publish(out sh); Eq(6, sh.Length, "all six");
+            q.Fits = 4;
+            int t2 = q.Publish(out sh); Eq(4, sh.Length, "four fit"); Eq(true, t2 != t, "a new list");
+            Eq(4, q.Decide(TrustAction.AllowAlways, t2).Count, "only the four on the panel"); Eq(2, q.Pending.Count, "the other two are asked next");
+        });
+        // VaM hands "always" on to a newer version of a trusted package: Undo takes that back too
+        Test("Undo_RecordedPackagesAndTheirNewerVersions", () =>
+        {
+            var rec = new[] { "A.a.3", "B.b.2", "=B.b.5", "C.c.x" };
+            Eq(true, TrustRecord.Undoes(rec, "A.a.3"), "recorded");
+            Eq(true, TrustRecord.Undoes(rec, "A.a.12"), "newer version (also when A.a.3 is no longer installed)");
+            Eq(false, TrustRecord.Undoes(rec, "A.a.2"), "older version: not ours");
+            Eq(false, TrustRecord.Undoes(rec, "A.ab.4"), "another package"); Eq(false, TrustRecord.Undoes(rec, "D.d.1"), "never recorded");
+            Eq(false, TrustRecord.Undoes(rec, "B.b.5"), "trusted before 'Trust all'"); Eq(true, TrustRecord.Undoes(rec, "B.b.6"), "newer than both");
+            Eq(true, TrustRecord.Undoes(rec, "C.c.x"), "no version number: itself only"); Eq(false, TrustRecord.Undoes(rec, "C.c.4"), "nothing guessed");
+        });
         // the test hooks never answer with a remembered ("Always") action
         Test("TestHook_RefusesRememberedActions", () =>
         {

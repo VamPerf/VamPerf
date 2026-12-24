@@ -46,7 +46,7 @@ namespace VamPerf.LivingCharacter
         // Base = the morph's own value (VaM's, the user's, an animation's) under our breath; Wrote = what we last put there. A value
         // that is not exactly Wrote was written by somebody else (a scene load restoring the morph, a preset, the slider, another
         // plugin) and is the new Base: our stale amount is never subtracted from somebody else's value.
-        private sealed class MorphHold { public DAZMorph M; public DAZMorphBank Bank; public float Weight; public int Channel; public float Base, Wrote; public bool Held; }
+        private sealed class MorphHold { public DAZMorph M; public DAZMorphBank Bank; public float Weight; public int Channel; public float Base, Wrote; public bool Held; public bool Widened; public float Min, Max, WroteMin, WroteMax; }
         private float _nextBindCheck;
         private static readonly object HoldTimer = 5f;   // boxed once (FieldInfo.SetValue every frame)
         private readonly List<MorphHold> _morphs = new List<MorphHold>();
@@ -175,7 +175,13 @@ namespace VamPerf.LivingCharacter
                     float want = (float)(m.Channel == 1 ? o.Belly : m.Channel == 2 ? o.Shoulders : m.Channel == 3 ? o.Nostrils : o.Chest) * m.Weight * breathStrength;
                     float now = m.M.morphValue;
                     if (!m.Held || now != m.Wrote) m.Base = now;       // not what we wrote: somebody else set it
+                    float min = m.M.min, max = m.M.max;
                     m.M.morphValue = m.Base + want;
+                    if (m.M.min != min || m.M.max != max)              // VaM widens a morph's own range for a value beyond it: given back with the breath
+                    {
+                        if (!m.Widened || min != m.WroteMin || max != m.WroteMax) { m.Widened = true; m.Min = min; m.Max = max; }
+                        m.WroteMin = m.M.min; m.WroteMax = m.M.max;
+                    }
                     m.Wrote = m.M.morphValue; m.Held = true;           // read back: VaM may clamp
                 }
             }
@@ -184,19 +190,26 @@ namespace VamPerf.LivingCharacter
 
         // "name:weight:channel" joined by ';' (channel chest / belly / shoulders / nostrils); names as VaM's morph list shows them
         // every 3 s: a morph of a bank that is no longer the Person's active one (gender or character changed), or fewer morphs
-        // bound than the setting names (the bank was not ready at the first try)
-        private int _wanted;
+        // bound than the setting names (the bank was not ready at the first try; after BindTries this character does not have them)
+        private const int BindTries = 5;
+        private int _wanted, _tries;
+        private DAZCharacterSelector _selector;
+        private DAZCharacter _triedOn;
         private bool BindStale()
         {
             if (Time.realtimeSinceStartup < _nextBindCheck) return false;
             _nextBindCheck = Time.realtimeSinceStartup + 3f;
-            if (_morphs.Count < _wanted) return true;
-            foreach (var m in _morphs) if (m.M == null || m.Bank == null || !m.Bank.isActiveAndEnabled) return true;
-            return false;
+            if (_selector == null) _selector = Atom.GetComponentInChildren<DAZCharacterSelector>(true);
+            var on = _selector != null ? _selector.selectedCharacter : null;
+            if (on != _triedOn) { _triedOn = on; _tries = 0; }
+            foreach (var m in _morphs) if (m.M == null || m.Bank == null || !m.Bank.isActiveAndEnabled) { _tries = 0; return true; }
+            return _morphs.Count < _wanted && _tries < BindTries;
         }
 
         private void BindMorphs(string spec)
         {
+            if (spec != _morphSpec) _tries = 0;
+            _tries++;
             _morphSpec = spec; _morphs.Clear(); _wanted = 0;
             var missing = new List<string>();
             foreach (string part in (spec ?? "").Split(';'))
@@ -348,7 +361,15 @@ namespace VamPerf.LivingCharacter
             {
                 if (!m.Held) continue;
                 m.Held = false;
-                if (m.M != null && m.M.morphValue == m.Wrote) m.M.morphValue = m.Base;
+                if (m.M == null) continue;
+                if (m.M.morphValue == m.Wrote) m.M.morphValue = m.Base;
+                if (!m.Widened) continue;
+                m.Widened = false;
+                // the range too, unless somebody changed it or set a value that needs it
+                float v = m.M.morphValue;
+                if (m.M.min != m.WroteMin || m.M.max != m.WroteMax || v < m.Min || v > m.Max) continue;
+                m.M.min = m.Min; m.M.max = m.Max;
+                if (m.M.jsonFloat != null) { m.M.jsonFloat.min = m.Min; m.M.jsonFloat.max = m.Max; }
             }
         }
 

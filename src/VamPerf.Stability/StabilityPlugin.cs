@@ -28,7 +28,7 @@ namespace VamPerf.Stability
     /// Always (module on): the load steps timed (LoadPhases) and the load status for a loading screen, published as
     /// AppDomain data (see LoadStatus).
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf Stability", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf Stability", "1.0.0")]
     public class StabilityPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.stability";
@@ -55,6 +55,7 @@ namespace VamPerf.Stability
         private readonly HashSet<string> _reported = new HashSet<string>();
         private static string PartName(string what) { return what == "the physics part" ? "PhysicsSettle / ExplosionGuard" : what; }
         private void PartState(string what, string state, string why = "") { if (_status == null) return; _reported.Add(PartName(what)); _status.Part(PartName(what), state, why); }
+        internal static void Report(string part, string state, string why) { if (_self != null) _self.PartState(part, state, why); } // a part that switches itself off later
 
         private void Awake()
         {
@@ -112,7 +113,7 @@ namespace VamPerf.Stability
             catch (Exception e) { Logger.LogWarning("load hook not set (" + e.Message + "): scene loads are noticed one frame later"); }
             if (browser)
             {
-                try { browser = FastBrowser.Apply(new Harmony(Guid + ".browser"), Logger); PartState("FastBrowser", browser ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.StoodDown, browser ? "" : "Another plugin already changes VaM's file browser: left to it."); }
+                try { browser = FastBrowser.Apply(new Harmony(Guid + ".browser"), Logger); PartState("FastBrowser", browser ? VamPerf.Shared.ModuleStatus.Running : VamPerf.Shared.ModuleStatus.StoodDown, browser ? "" : "VaM's file browser is not as expected (another VaM build?)."); }
                 catch (Exception e) { browser = false; Logger.LogWarning("fast browser not set up: " + e.Message); PartState("FastBrowser", VamPerf.Shared.ModuleStatus.Failed, "Could not start: " + e.Message); }
             }
             Logger.LogInfo("Stability on: MissingPackages " + (_missing != null) + ", PhysicsSettle " + (settle && _calm != null) + ", ExplosionGuard " + (guard && _calm != null) + ", MemoryReport " + (_memory != null)
@@ -127,13 +128,14 @@ namespace VamPerf.Stability
         }
 
         // One part's work for this frame. A part that throws is switched off for the session (its clean-up run), the others go on.
-        private void Run(string what, Action work, Action off)
+        // The lambdas take the plugin (p) and capture nothing, so the compiler keeps them: no garbage per frame.
+        private void Run(string what, Action<StabilityPlugin> work, Action<StabilityPlugin> off)
         {
-            try { work(); }
+            try { work(this); }
             catch (Exception e)
             {
                 Logger.LogError(what + " stopped for this session: " + e);
-                try { off(); } catch { }
+                try { off(this); } catch { }
                 if (_reported.Contains(PartName(what))) PartState(what, VamPerf.Shared.ModuleStatus.Failed, "Stopped for this session after an error.");
             }
         }
@@ -160,6 +162,11 @@ namespace VamPerf.Stability
             if (_self != null) BannerGui.Show(_self.gameObject, text, seconds);
         }
 
+        // this frame, for the parts (Run)
+        private SuperController _sc;
+        private bool _loading, _began, _ended;
+        private float _now;
+
         private void Update()
         {
             if (!_on) return;
@@ -171,14 +178,15 @@ namespace VamPerf.Stability
             catch (Exception e) { StopAll("reading VaM's state failed: " + e); return; }
             started = loading && !_wasLoading; ended = !loading && _wasLoading;
             _wasLoading = loading;
+            _sc = sc; _loading = loading; _began = started; _ended = ended; _now = now;
 
             if (started && !_hooked)
             {
                 // without the hook a "new scene" cannot be told from a load: scan only when VaM parsed a new file
                 _pendingScan = true; _merge = false;
                 _clearOnly = ReferenceEquals(sc.loadJson, _lastScanned);
-                if (_steps) Run("the load step timer", () => LoadPhases.Begin(), () => _steps = false);
-                if (_boost != null) Run("FasterLoad", () => _boost.OnLoadStart(), () => { _boost.OnLoadEnd(); _boost = null; });
+                if (_steps) Run("the load step timer", p => LoadPhases.Begin(), p => p._steps = false);
+                if (_boost != null) Run("FasterLoad", p => p._boost.OnLoadStart(), p => { p._boost.OnLoadEnd(); p._boost = null; });
             }
             if (started) LoadStatus.Begin();
             if (started && _gc != null) _gc.OnLoadStart(_clearOnly);
@@ -186,40 +194,40 @@ namespace VamPerf.Stability
             {
                 _pendingScan = false;
                 if (_missing != null) LoadStatus.Missing = new string[0]; // empty = scanned, nothing missing; null = no scan (part off)
-                if (_missing != null && !_clearOnly) { _lastScanned = sc.loadJson; Run("MissingPackages", () => _missing.Scan(sc, _merge), () => _missing = null); }
+                if (_missing != null && !_clearOnly) { _lastScanned = sc.loadJson; Run("MissingPackages", p => p._missing.Scan(p._sc, p._merge), p => p._missing = null); }
             }
             if (ended)
             {
-                if (_steps) Run("the load step timer", () => LoadPhases.End(sc.LoadedSceneName ?? ""), () => _steps = false);
-                if (_boost != null) Run("FasterLoad", () => _boost.OnLoadEnd(), () => _boost = null);
+                if (_steps) Run("the load step timer", p => LoadPhases.End(p._sc.LoadedSceneName ?? ""), p => p._steps = false);
+                if (_boost != null) Run("FasterLoad", p => p._boost.OnLoadEnd(), p => p._boost = null);
             }
-            if (_steps) Run("the texture timer", () => LoadPhases.Tick(loading, now), () => { _steps = false; LoadPhases.StopTextures(); });
+            if (_steps) Run("the texture timer", p => LoadPhases.Tick(p._loading, p._now), p => { p._steps = false; LoadPhases.StopTextures(); });
             FastBrowser.Tick();
-            if (_preload != null) Run("PreloadAtomAssets", () => _preload.Update(sc, loading), () => { var p = _preload; _preload = null; p.Close(); });
-            if (_persons != null) Run("PreloadPersons", () => _persons.Update(sc, loading, this), () => { var p = _persons; _persons = null; p.Close(sc); });
+            if (_preload != null) Run("PreloadAtomAssets", p => p._preload.Update(p._sc, p._loading), p => { var a = p._preload; p._preload = null; a.Close(); });
+            if (_persons != null) Run("PreloadPersons", p => p._persons.Update(p._sc, p._loading, p), p => { var a = p._persons; p._persons = null; a.Close(p._sc); });
             if (_textures != null) { _textures.Loading = loading || (_calm != null && _calm.Holding); _textures.Update(now); }
 
             if (_calm != null)
-                Run("the physics part", () =>
+                Run("the physics part", p =>
                 {
-                    if (started) _calm.OnLoadStart(sc);
-                    if (ended) _calm.OnLoadEnd(sc, now);
-                    _calm.Update(sc, loading, now);
-                }, StopCalm);
+                    if (p._began) p._calm.OnLoadStart(p._sc);
+                    if (p._ended) p._calm.OnLoadEnd(p._sc, p._now);
+                    p._calm.Update(p._sc, p._loading, p._now);
+                }, p => p.StopCalm());
             if (_memory != null)
-                Run("MemoryReport", () => { if (ended) _memory.OnLoadEnd(sc, now); _memory.Update(sc, loading, now); }, () => _memory = null);
+                Run("MemoryReport", p => { if (p._ended) p._memory.OnLoadEnd(p._sc, p._now); p._memory.Update(p._sc, p._loading, p._now); }, p => p._memory = null);
             if (_autosave != null)
-                Run("Autosave", () =>
+                Run("Autosave", p =>
                 {
-                    if (started) _autosave.OnLoadStart();
-                    if (ended) _autosave.OnLoadEnd(sc, now);
-                    _autosave.Update(sc, loading, now);
-                }, () => { _autosave = null; Banner("VamPerf autosave stopped after an error (see the BepInEx log): no more autosaves in this session.", 15f); });
+                    if (p._began) p._autosave.OnLoadStart();
+                    if (p._ended) p._autosave.OnLoadEnd(p._sc, p._now);
+                    p._autosave.Update(p._sc, p._loading, p._now);
+                }, p => { p._autosave = null; Banner("VamPerf autosave stopped after an error (see the BepInEx log): no more autosaves in this session.", 15f); });
             if (_start != null)
-                Run("StartScene", () => _start.Update(sc, loading, now), () => _start = null);
+                Run("StartScene", p => p._start.Update(p._sc, p._loading, p._now), p => p._start = null);
             bool settling = _calm != null && _calm.Holding;
-            if (_gc != null) Run("HiddenGC", () => _gc.Update(loading, settling, now), () => { var g = _gc; _gc = null; g.Close(); });
-            if (_getMissing != null) Run("GetMissing", () => { if (started) _getMissing.OnLoadStart(); if (ended) _getMissing.OnLoadEnd(now); _getMissing.Update(loading, now, _autosave != null && _autosave.RecoveryLoadPending); }, () => { var g = _getMissing; _getMissing = null; g.Close(); });
+            if (_gc != null) Run("HiddenGC", p => p._gc.Update(p._loading, p._calm != null && p._calm.Holding, p._now), p => { var g = p._gc; p._gc = null; g.Close(); });
+            if (_getMissing != null) Run("GetMissing", p => { if (p._began) p._getMissing.OnLoadStart(); if (p._ended) p._getMissing.OnLoadEnd(p._now); p._getMissing.Update(p._loading, p._now, p._autosave != null && p._autosave.RecoveryLoadPending); }, p => { var g = p._getMissing; p._getMissing = null; g.Close(); });
             try { LoadStatus.Publish(sc, loading, settling, _gc != null && _gc.Holding); } catch { }
         }
 

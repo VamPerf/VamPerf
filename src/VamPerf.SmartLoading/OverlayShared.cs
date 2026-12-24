@@ -18,6 +18,7 @@ namespace VamPerf.SmartLoading
         public bool Visible;
         public string Title = "", Creator = "", Step = "", Thumb = "", Music = "";
         public float Progress, LastSeconds = -1f, FadeSeconds = 0.6f, MusicVolume = 0.4f;
+        public float MaxSeconds = 315f; // from the load start: the overlay goes by itself then, also when VaM never comes back
         public long LoadStartMs;
         public float[] Phases = new float[5];     // per phase 0..1 (packages, atoms, persons, textures, physics)
         public string[] Missing = new string[0], Trust = new string[0], Shots = new string[0];
@@ -31,7 +32,7 @@ namespace VamPerf.SmartLoading
             var sb = new StringBuilder();
             Add(sb, "seq", Seq.ToString(CultureInfo.InvariantCulture)); Add(sb, "nonce", Nonce); Add(sb, "mode", Mode); Add(sb, "visible", Visible ? "1" : "0");
             Add(sb, "title", Title); Add(sb, "creator", Creator); Add(sb, "step", Step); Add(sb, "thumb", Thumb); Add(sb, "music", Music);
-            Add(sb, "progress", F(Progress)); Add(sb, "last", F(LastSeconds)); Add(sb, "fade", F(FadeSeconds)); Add(sb, "volume", F(MusicVolume));
+            Add(sb, "progress", F(Progress)); Add(sb, "last", F(LastSeconds)); Add(sb, "fade", F(FadeSeconds)); Add(sb, "volume", F(MusicVolume)); Add(sb, "limit", F(MaxSeconds));
             Add(sb, "start", LoadStartMs.ToString(CultureInfo.InvariantCulture));
             Add(sb, "trustToken", TrustToken.ToString(CultureInfo.InvariantCulture)); Add(sb, "trustMore", TrustMore.ToString(CultureInfo.InvariantCulture));
             var ph = new string[5]; for (int i = 0; i < 5; i++) ph[i] = F(i < Phases.Length ? Phases[i] : 0f);
@@ -88,7 +89,7 @@ namespace VamPerf.SmartLoading
                 s.Seq = int.Parse(d["seq"], CultureInfo.InvariantCulture);
                 s.Nonce = Un(Get(d, "nonce")); s.Mode = Un(Get(d, "mode")); s.Visible = Get(d, "visible") == "1";
                 s.Title = Un(Get(d, "title")); s.Creator = Un(Get(d, "creator")); s.Step = Un(Get(d, "step")); s.Thumb = Un(Get(d, "thumb")); s.Music = Un(Get(d, "music"));
-                s.Progress = P(Get(d, "progress"), 0f); s.LastSeconds = P(Get(d, "last"), -1f); s.FadeSeconds = P(Get(d, "fade"), 0.6f); s.MusicVolume = P(Get(d, "volume"), 0.4f);
+                s.Progress = P(Get(d, "progress"), 0f); s.LastSeconds = P(Get(d, "last"), -1f); s.FadeSeconds = P(Get(d, "fade"), 0.6f); s.MusicVolume = P(Get(d, "volume"), 0.4f); s.MaxSeconds = P(Get(d, "limit"), 315f);
                 long st; s.LoadStartMs = long.TryParse(Get(d, "start"), NumberStyles.Integer, CultureInfo.InvariantCulture, out st) ? st : 0L;
                 var ph = Split(Get(d, "phases")); for (int i = 0; i < 5 && i < ph.Length; i++) s.Phases[i] = P(ph[i], 0f);
                 s.Missing = Split(Get(d, "missing")); s.Trust = Split(Get(d, "trust")); s.Shots = Split(Get(d, "shots"));
@@ -173,29 +174,36 @@ namespace VamPerf.SmartLoading
     }
 
     /// <summary>
-    /// The progress the overlay shows: follows VaM's real steps, and between them creeps on by time (toward the last load's
-    /// duration, or asymptotically when unknown), so it never looks stuck during a freeze; never more than Headroom ahead
-    /// of reality, never past 97 % before ready, never backwards; eased, so it glides instead of jumping.
+    /// The progress the overlay shows: follows VaM's real steps, and between them moves on by time (the rest of the way in the
+    /// rest of the last load's time, or asymptotically when unknown), so it never looks stuck during a freeze; never more than
+    /// Headroom ahead of reality, never past 97 % before ready, never backwards; eased, so it glides instead of jumping.
     /// </summary>
     public sealed class ProgressEase
     {
         public const float Headroom = 0.2f;
+        public const float HeadroomKnown = 0.5f; // the last time of this scene is known
         public float Value { get; private set; }
 
         public float Step(float dt, float real, float elapsed, float lastSeconds, bool ready)
         {
-            float target;
+            float target, byTime = 0f;
             if (ready) target = 1f;
+            else if (lastSeconds > 0f)
+            {
+                // a step that jumps ahead of the clock only slows the line down: it never waits for the clock
+                target = real;
+                byTime = Math.Min(real + HeadroomKnown, Value + (0.97f - Value) * dt / Math.Max(lastSeconds - elapsed, 0.35f * lastSeconds));
+            }
             else
             {
-                float est = lastSeconds > 0f ? elapsed / lastSeconds : 1f - (float)Math.Exp(-elapsed / 20f);
+                float est = 1f - (float)Math.Exp(-elapsed / 20f);
                 float cap = Math.Min(0.97f, real + Headroom);
                 float from = Math.Max(real, Value);
                 float creep = cap - (cap - from) * (float)Math.Exp(-dt / 6f); // closes 1/6 of the gap to the cap per second
                 target = Math.Max(real, Math.Min(cap, Math.Max(est, creep)));
             }
             float k = 1f - (float)Math.Exp(-dt / (ready ? 0.12f : 0.35f));
-            float v = Value + (target - Value) * k;
+            float v = Math.Max(byTime, Value + (target - Value) * k);
             if (v < Value) v = Value;
             Value = Math.Min(1f, v);
             return Value;

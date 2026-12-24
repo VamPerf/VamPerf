@@ -20,7 +20,7 @@ namespace VamPerf.SmartReflections
     /// - Reflection probes: realtime probes that refresh every frame are switched to "by script" and rendered every
     ///   ProbeEveryNFrames frames (their own time-slicing mode kept).
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf SmartReflections", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SmartReflections", "1.0.0")]
     public class SmartReflectionsPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.smartreflections";

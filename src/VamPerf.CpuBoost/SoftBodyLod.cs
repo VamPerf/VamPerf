@@ -1,6 +1,9 @@
 using System.Collections.Generic;
+using System.Reflection;
 using BepInEx.Logging;
+using HarmonyLib;
 using UnityEngine;
+using VamPerf.PackageIndex;
 
 namespace VamPerf.CpuBoost
 {
@@ -29,7 +32,7 @@ namespace VamPerf.CpuBoost
 
         private sealed class P
         {
-            public DAZPhysicsMesh[] Meshes; public bool Off; public int Level /* 0 full, 1 glutes off, 2 all off */; public float ReduceSince = -1f; public DAZCharacter Character; public int EmptyWalks;
+            public DAZPhysicsMesh[] Meshes; public DAZCharacterRun Run; public bool Off; public int Level /* 0 full, 1 glutes off, 2 all off */; public float ReduceSince = -1f; public DAZCharacter Character; public int EmptyWalks;
             public string Key = ""; public readonly List<DAZPhysicsMesh> Ours = new List<DAZPhysicsMesh>();
         }
         private readonly Dictionary<Atom, P> _state = new Dictionary<Atom, P>();
@@ -43,6 +46,32 @@ namespace VamPerf.CpuBoost
         public int Switches { get; private set; }
 
         public SoftBodyLod(ManualLogSource log, PersonWatch watch) { _log = log; _watch = watch; }
+
+        private static bool _returning;
+        public static void Apply(Harmony h, ManualLogSource log)
+        {
+            var reset = Compat.Find(log, typeof(PhysicsSimulatorJSONStorable), "ResetSimulation", typeof(void), typeof(AsyncFlag));
+            if (reset != null) h.Patch(reset, new HarmonyMethod(typeof(SoftBodyLod).GetMethod(nameof(PreReset), BindingFlags.Static | BindingFlags.NonPublic)));
+        }
+
+        // VaM resets the whole atom when a soft body comes back on; its hair and clothes never stopped simulating, so they keep their state
+        private static bool PreReset(PhysicsSimulatorJSONStorable __instance) { return !_returning || !(__instance is HairSimControl || __instance is ClothSimControl); }
+        private static void TurnOn(DAZPhysicsMesh m) { _returning = ReturnCheck != "VaMReset"; try { m.alternateOn = true; } finally { _returning = false; } }
+
+        /// <summary>[Test] SoftBodyReturnCheck: Count = every return logs how many of the Person's hair / cloth simulators it restarted;
+        /// VaMReset = the same with VaM's whole reset left in (the behaviour before the fix, to compare against).</summary>
+        public static string ReturnCheck = "Off";
+        private static string Restarted(Atom a)
+        {
+            if (ReturnCheck == "Off" || a == null) return "";
+            int hair = 0, hairHit = 0, cloth = 0, clothHit = 0;
+            foreach (var s in a.GetComponentsInChildren<HairSimControl>(false)) { hair++; if (s.IsSimulationResetting()) hairHit++; }
+            foreach (var s in a.GetComponentsInChildren<ClothSimControl>(false)) { cloth++; if (s.IsSimulationResetting()) clothHit++; }
+            return "; restarted with it: hair " + hairHit + " of " + hair + ", clothes " + clothHit + " of " + cloth;
+        }
+
+        // the Person's worker may be inside its soft-body step: it would write the offsets back that switching off clears (VaM waits the same way)
+        private static void TurnOff(P p, DAZPhysicsMesh m) { if (p.Run != null) p.Run.WaitForRunTask(); m.alternateOn = false; p.Ours.Add(m); }
 
         /// <summary>Main thread, every frame; acts when PersonWatch updates (4 times a second).</summary>
         public void Tick(float now)
@@ -107,6 +136,7 @@ namespace VamPerf.CpuBoost
                 if (ch != p.Character) p.EmptyWalks = 0;
                 p.Character = ch;
                 p.Meshes = w.Atom.GetComponentsInChildren<DAZPhysicsMesh>(true);
+                p.Run = w.Atom.GetComponentInChildren<DAZCharacterRun>(true);
                 if (p.Meshes.Length == 0) p.EmptyWalks++;
                 foreach (var en in w.Atom.GetComponentsInChildren<DAZPhysicsMeshesEnable>(true))
                     if (en.physicsMeshesToControl != null) foreach (var m in en.physicsMeshesToControl) if (m != null) _userSwitch[m] = en;
@@ -128,14 +158,14 @@ namespace VamPerf.CpuBoost
                 {
                     var m = p.Ours[i];
                     if (m == null || IsGlutes(m)) continue;
-                    if (!m.alternateOn && UserKeepsOn(m)) { m.alternateOn = true; back++; }
+                    if (!m.alternateOn && UserKeepsOn(m)) { TurnOn(m); back++; }
                     p.Ours.RemoveAt(i);
                 }
             else if (p.Meshes != null)
                 foreach (var m in p.Meshes)
-                    if (m != null && !p.Ours.Contains(m) && DAZPhysicsMesh.globalEnable && m.on && m.alternateOn) { m.alternateOn = false; p.Ours.Add(m); more++; }
+                    if (m != null && !p.Ours.Contains(m) && DAZPhysicsMesh.globalEnable && m.on && m.alternateOn) { TurnOff(p, m); more++; }
             p.Level = level; Switches++;
-            _log.LogInfo("CpuBoost SoftBodyLOD: '" + a.uid + "' " + (level == 1 ? "glutes only off" : "all soft body off") + " (" + why + "), " + back + " mesh(es) back, " + more + " more off");
+            _log.LogInfo("CpuBoost SoftBodyLOD: '" + a.uid + "' " + (level == 1 ? "glutes only off" : "all soft body off") + " (" + why + "), " + back + " mesh(es) back, " + more + " more off" + (back > 0 ? Restarted(a) : ""));
         }
 
         // false when the user switched this mesh off with VaM's own soft-body switch: it stays off
@@ -150,7 +180,7 @@ namespace VamPerf.CpuBoost
             p.Ours.Clear();
             if (p.Meshes != null)
                 foreach (var m in p.Meshes)
-                    if (m != null && DAZPhysicsMesh.globalEnable && m.on && m.alternateOn && (!glutesOnly || IsGlutes(m))) { m.alternateOn = false; p.Ours.Add(m); }
+                    if (m != null && DAZPhysicsMesh.globalEnable && m.on && m.alternateOn && (!glutesOnly || IsGlutes(m))) TurnOff(p, m);
             if (p.Ours.Count == 0) // nothing simulating (male, soft physics off in VaM's settings or by the user)
             {
                 if (_noted.Add(a))
@@ -173,10 +203,10 @@ namespace VamPerf.CpuBoost
                 if (m == null || m.alternateOn) continue; // VaM (or the user) already put it back
                 DAZPhysicsMeshesEnable en;
                 if (_userSwitch.TryGetValue(m, out en) && en != null && en.enabledJSON != null && !en.enabledJSON.val) continue; // the user switched it off meanwhile: stays off
-                m.alternateOn = true; n++;
+                TurnOn(m); n++;
             }
             p.Ours.Clear(); p.Off = false; p.Level = 0; p.ReduceSince = -1f; Switches++;
-            _log.LogInfo("CpuBoost SoftBodyLOD: '" + (a != null ? a.uid : "?") + "' soft body back (" + why + "), " + n + " physics mesh(es)");
+            _log.LogInfo("CpuBoost SoftBodyLOD: '" + (a != null ? a.uid : "?") + "' soft body back (" + why + "), " + n + " physics mesh(es)" + Restarted(a));
         }
 
         /// <summary>One line per Person: why it keeps full physics or not (diagnostics).</summary>

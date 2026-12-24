@@ -8,7 +8,7 @@ namespace VamPerf.SmartShadows
     /// (Measured and dropped: per-zone skin shadow casters "CasterTrim", no gain; soft -> hard
     /// shadows, VaM already makes point/spot lights Hard.)
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf SmartShadows", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SmartShadows", "1.0.0")]
     public class SmartShadowsPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.smartshadows";

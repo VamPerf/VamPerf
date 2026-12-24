@@ -12,7 +12,8 @@ namespace VamPerf.PluginManager
     /// <summary>
     /// Scene Studio live link (the hub; [Studio] Enabled, off by default). The hub writes BepInEx\VamPerf\studio_cmd.json
     /// { seq, scene, cmds } (.tmp + rename); polled every 100 ms while a scene is open and no load runs; each seq once; a file for another
-    /// scene than the open one is refused. Ops, each with VaM's own functions: set / call (a storable's param or action), look (VaM's
+    /// scene than the open one, or older than 5 minutes, is refused. A set / call for a plugin whose scripts do not run yet waits for
+    /// them (acknowledged as done; a later failure goes to the log). Ops, each with VaM's own functions: set / call (a storable's param or action), look (VaM's
     /// appearance preset load on a Person), item (clothing / hair on or off by id), kit (PluginManager's kits + settings / actions),
     /// save (only below Saves\scene), shot (studio_shot.jpg of the desktop view). Answers: studio_ack.json { seq, done, errors },
     /// studio_state.json { scene, atoms } after every load and every applied seq.
@@ -37,7 +38,7 @@ namespace VamPerf.PluginManager
         // the scene counts as there once VaM's load ended AND VamPerf Stability's load status (settle, textures: SmartLoading's cover) is
         // over: right after VaM's load a reused Person was not drawn yet and its portrait came out empty
         private static bool _studioPending;
-        private void StudioAfterLoad() { _studioPending = true; _hubPlugins.Clear(); foreach (var pm in AtomScripts.Managers(_sharedPms)) RememberPlugins(pm); }
+        private void StudioAfterLoad() { _studioPending = true; _drawn.Clear(); _hubPlugins.Clear(); foreach (var pm in AtomScripts.Managers(_sharedPms)) RememberPlugins(pm); }
 
         // right after a load (before any kit) VaM's plugin numbers are the scene file's = the hub's
         private readonly HubPlugins<MVRPluginManager, MVRPlugin> _hubPlugins = new HubPlugins<MVRPluginManager, MVRPlugin>();
@@ -100,7 +101,8 @@ namespace VamPerf.PluginManager
             _studioSeq = seq;
             var done = new JSONArray(); var errors = new JSONArray();
             var cmds = cmd["cmds"] as JSONArray;
-            if (!StudioRules.SameScene(cmd["scene"].Value, sc.LoadedSceneName)) Error(errors, -1, "the open scene is '" + sc.LoadedSceneName + "', not '" + cmd["scene"].Value + "': nothing applied");
+            if (!StudioRules.Fresh(when, DateTime.UtcNow)) Error(errors, -1, "the command file is older than 5 minutes: nothing applied");
+            else if (!StudioRules.SameScene(cmd["scene"].Value, sc.LoadedSceneName)) Error(errors, -1, "the open scene is '" + sc.LoadedSceneName + "', not '" + cmd["scene"].Value + "': nothing applied");
             else if (cmds == null) Error(errors, -1, "no \"cmds\" array: nothing applied");
             else
             {
@@ -129,15 +131,23 @@ namespace VamPerf.PluginManager
             string id = c["atom"].Value.Length == 0 && (op == "set" || op == "call") ? "CoreControl" : c["atom"].Value;
             Atom atom = id.Length > 0 ? sc.GetAtomByUid(id) : null;
             if (c["atom"].Value.Length > 0 && atom == null) return "no atom '" + c["atom"].Value + "'";
+            if (atom != null) _drawn.Remove(atom); // looked at again for studio_state's "drawn"
             switch (op)
             {
                 case "set":
                 case "call":
                     {
-                        var st = atom != null ? atom.GetStorableByID(StorableId(atom, c["storable"].Value)) : null;
-                        if (st == null) return "no storable '" + c["storable"].Value + "' on '" + c["atom"].Value + "'";
-                        if (op == "call") { if (!st.GetActionNames().Contains(c["action"].Value)) return "no action '" + c["action"].Value + "'"; st.CallAction(c["action"].Value); return null; }
-                        return SetParam(st, c["param"].Value, c["value"].Value) ? null : "param '" + c["param"].Value + "' not found or value not valid";
+                        string key = StudioRules.PluginKey(c["storable"].Value);
+                        var pm = key != null ? ManagerOf(atom) : null;
+                        var plugin = HubPlugin(pm, key);
+                        if (plugin == null || (!_waiting.Has(plugin) && StateOf(pm, plugin) == PluginState.Runs)) return SetOrCall(atom, c);
+                        Wait(pm, plugin, why =>
+                        {
+                            string err;
+                            try { err = why ?? SetOrCall(atom, c); } catch (Exception e) { err = e.Message; }
+                            if (err != null) Logger.LogWarning("PluginManager studio: " + op + " " + c["storable"].Value + " " + (op == "call" ? c["action"].Value : c["param"].Value) + " on '" + atom.uid + "' not applied: " + err);
+                        });
+                        return null;
                     }
                 case "look":
                     {
@@ -289,10 +299,20 @@ namespace VamPerf.PluginManager
                         var p = pm.CreatePlugin();
                         if (c["key"].Value.Length > 0) _hubPlugins.Add(pm, c["key"].Value, p);
                         p.pluginURLJSON.val = ResolveLatest(c["url"].Value);
+                        // the hub's settings for it come right behind: they wait for its scripts' own start (VaM may ask the user first)
+                        Wait(pm, p, why => Logger.LogInfo("PluginManager studio: " + p.uid + " " + p.pluginURLJSON.val + (why == null ? " runs" : " does not run: " + why)));
                         return null;
                     }
                 default: return "op '" + op + "' not known";
             }
+        }
+
+        private string SetOrCall(Atom atom, JSONNode c)
+        {
+            var st = atom != null ? atom.GetStorableByID(StorableId(atom, c["storable"].Value)) : null;
+            if (st == null) return "no storable '" + c["storable"].Value + "' on '" + c["atom"].Value + "'";
+            if (c["op"].Value == "call") { if (!st.GetActionNames().Contains(c["action"].Value)) return "no action '" + c["action"].Value + "'"; st.CallAction(c["action"].Value); return null; }
+            return SetParam(st, c["param"].Value, c["value"].Value) ? null : "param '" + c["param"].Value + "' not found or value not valid";
         }
 
         private static JSONStorableActionPresetFilePath AppearancePresets(Atom atom)
@@ -394,13 +414,21 @@ namespace VamPerf.PluginManager
             WriteState();
         }
 
+        // "drawn" walks an atom's renderers: once after a load, again when a command touched the atom, and every 10 s for an atom that drew
+        // nothing (a custom asset may arrive late); not every atom after every command file (a slider move)
+        private readonly Dictionary<Atom, bool> _drawn = new Dictionary<Atom, bool>();
+        private float _drawnAt;
+        private bool Drawn(Atom a, bool again) { bool d; if (!_drawn.TryGetValue(a, out d) || (again && !d)) _drawn[a] = d = AtomDrawn(a); return d; }
+
         private void WriteState()
         {
             var sc = SuperController.singleton;
             if (sc == null) return;
+            bool again = Time.realtimeSinceStartup - _drawnAt > 10f;
+            if (again) _drawnAt = Time.realtimeSinceStartup;
             var st = new JSONClass(); st["scene"] = sc.LoadedSceneName ?? ""; st["loads"].AsInt = _studioLoads;
             var atoms = new JSONArray();
-            foreach (var a in sc.GetAtoms()) { if (a == null) continue; var o = new JSONClass(); o["id"] = a.uid; o["type"] = a.type; o["on"].AsBool = a.on; o["drawn"].AsBool = AtomDrawn(a); atoms.Add(o); }
+            foreach (var a in sc.GetAtoms()) { if (a == null) continue; var o = new JSONClass(); o["id"] = a.uid; o["type"] = a.type; o["on"].AsBool = a.on; o["drawn"].AsBool = Drawn(a, again); atoms.Add(o); }
             st["atoms"] = atoms;
             var ops = new JSONArray(); foreach (var o in StudioOps) ops.Add(o); st["ops"] = ops;
             WriteAtomic("studio_state.json", st.ToString(""));

@@ -160,31 +160,54 @@ internal static class Program
         Test("State_RoundTrip_WithNewlinesAndLists", () =>
         {
             var s = new OverlayState { Seq = 7, Nonce = "n1", Visible = true, Mode = "show", Title = "TestScene", Creator = "Author", Step = "Atoms 5 of 18\nsecond line", Progress = 0.4f,
-                LoadStartMs = 1700000000000L, LastSeconds = 16.5f, Missing = new[] { "A.b.1", "C|d.2" }, Trust = new string[0], Shots = new[] { @"C:\x\a.png" }, FadeSeconds = 0.6f };
+                LoadStartMs = 1700000000000L, LastSeconds = 16.5f, Missing = new[] { "A.b.1", "C|d.2" }, Trust = new string[0], Shots = new[] { @"C:\x\a.png" }, FadeSeconds = 0.6f, MaxSeconds = 75f };
             s.Save(F("state.txt"));
             var r = OverlayState.Load(F("state.txt"));
             Eq(7, r.Seq, "seq"); Eq("n1", r.Nonce, "nonce"); Eq(true, r.Visible, "visible"); Eq("Atoms 5 of 18\nsecond line", r.Step, "newline kept");
             Eq(2, r.Missing.Length, "missing"); Eq("C|d.2", r.Missing[1], "separator escaped"); Eq(0, r.Trust.Length, "empty list"); Eq(16.5f, r.LastSeconds, "last");
-            Eq(1700000000000L, r.LoadStartMs, "start");
+            Eq(1700000000000L, r.LoadStartMs, "start"); Eq(75f, r.MaxSeconds, "the overlay's own limit");
         });
         Test("State_BrokenFileIsNull", () =>
         {
             File.WriteAllBytes(F("z.txt"), new byte[40]);
             Eq(null, OverlayState.Load(F("z.txt")), "zero-filled"); Eq(null, OverlayState.Load(F("none.txt")), "missing");
         });
+        // a scene whose last time is known: the line keeps moving while VaM's steps jump or stand still
+        Test("Ease_KnownTime_NoStandstill", () =>
+        {
+            foreach (float last in new[] { 20f, 26f, 40f }) // the load takes 20 s; last time 20 / 26 / 40
+            {
+                var e = new ProgressEase(); float prev = 0f, still = 0f, longest = 0f, behind = 0f;
+                for (int i = 1; i < 1200; i++) // 60 Hz; the steps of a recorded Scene A load (all atoms early, then one long wait)
+                {
+                    float t = i / 60f, real = t < 1f ? 0f : t < 8f ? 0.2f + 0.05f * (t - 1f) / 7f : t < 12f ? 0.4f : t < 18f ? 0.41f : 0.6f + 0.15f * (t - 18f);
+                    float v = e.Step(1f / 60f, real, t, last, false);
+                    still = (v - prev) * 60f < 0.01f ? still + 1f / 60f : 0f; longest = Math.Max(longest, still); prev = v; // slower than 1 % per second
+                    if (last == 20f) behind = Math.Max(behind, t / 20f - v);
+                }
+                if (longest > 0.5f) throw new Exception("stood still for " + longest + " s (last time " + last + " s)");
+                if (behind > 0.17f) throw new Exception("behind the clock by " + behind);
+            }
+        });
+        Test("Ease_KnownTime_ALoadThatHangsIsNotNearlyDone", () =>
+        {
+            var e = new ProgressEase(); float prev = 0f;
+            for (int i = 1; i <= 600; i++) { float v = e.Step(0.1f, 0.3f, i * 0.1f, 20f, false); if (v < prev) throw new Exception("went back"); prev = v; }
+            if (prev > 0.3f + ProgressEase.HeadroomKnown + 1e-4f) throw new Exception("ran ahead of reality: " + prev);
+        });
         Test("Ease_NeverStuck_NeverAheadOfReality_NeverBack", () =>
         {
             var e = new ProgressEase();
             float last = 0f;
-            for (int i = 1; i <= 600; i++) // 60 s at 10 Hz, VaM's real progress frozen at 0.3 (a long freeze)
+            for (int i = 1; i <= 600; i++) // 60 s at 10 Hz, VaM's real progress frozen at 0.3 (a long freeze), first load of the scene
             {
-                float v = e.Step(0.1f, 0.3f, i * 0.1f, 20f, false);
+                float v = e.Step(0.1f, 0.3f, i * 0.1f, -1f, false);
                 if (v < last) throw new Exception("went back at " + i);
                 if (v > 0.3f + ProgressEase.Headroom + 1e-4f) throw new Exception("ran ahead of reality: " + v);
                 last = v;
             }
             if (last < 0.3f) throw new Exception("never reached reality: " + last);
-            float before = last; e.Step(0.1f, 0.3f, 60.1f, 20f, false);
+            float before = last; e.Step(0.1f, 0.3f, 60.1f, -1f, false);
             Eq(true, e.Value >= before, "still not back");
         });
         Test("Ease_MovesDuringAFreeze_AndFinishesOnReady", () =>

@@ -44,6 +44,7 @@ namespace VamPerf.PersonLOD
         private static ManualLogSource _log;
         private static bool _failed;
         public static bool Failed { get { return _failed; } }
+        public static bool SkinHook, HairHook;    // VaM's skin / hair draw was as expected and is patched: without them the parts do nothing
         public static VamPerf.Shared.ModuleStatus Status;
 
         /// <summary>Patches VaM's draw methods (signature-checked). The prefixes do nothing while the part is off.</summary>
@@ -54,8 +55,8 @@ namespace VamPerf.PersonLOD
             _hairMesh = AccessTools.Field(typeof(HairRender), "mesh");
             _simEnabled = AccessTools.Field(typeof(ClothSimControl), "simEnabledJSON");
             _allowDetach = AccessTools.Field(typeof(ClothSimControl), "allowDetachJSON");
-            int n = 0;
-            n += Patch(harmony, typeof(DAZSkinV2), "DrawMeshGPU", Type.EmptyTypes, nameof(PreSkin), false);
+            int n = Patch(harmony, typeof(DAZSkinV2), "DrawMeshGPU", Type.EmptyTypes, nameof(PreSkin), false);
+            SkinHook = n > 0;
             n += Patch(harmony, typeof(DAZSkinV2), "DrawMesh", Type.EmptyTypes, nameof(PreSkin), false);
             if (_wrapMesh != null && _wrapMesh.FieldType == typeof(Mesh))
             {
@@ -64,7 +65,7 @@ namespace VamPerf.PersonLOD
             }
             else log.LogWarning("Compat: DAZSkinWrap.mesh not found: clothing and hair items keep VaM's bounds");
             if (_hairMesh != null && _hairMesh.FieldType == typeof(Mesh))
-                n += Patch(harmony, typeof(HairRender), "Dispatch", Type.EmptyTypes, nameof(PostHair), true);
+                n += (HairHook = Patch(harmony, typeof(HairRender), "Dispatch", Type.EmptyTypes, nameof(PostHair), true) > 0) ? 1 : 0;
             else log.LogWarning("Compat: HairRender.mesh not found: simulated hair keeps VaM's bounds");
             // hair LOD: a physics step of one simulated hair can be left out (HairLod decides)
             n += Patch(harmony, typeof(GPHairPhysics), "FixedDispatch", Type.EmptyTypes, nameof(PreHairPhysics), false);

@@ -37,5 +37,6 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\ModuleStatus.cs" Link="ModuleStatus.cs" />
+    <Compile Include="..\Shared\AtomScripts.cs" Link="AtomScripts.cs" />
   </ItemGroup>
 </Project>

@@ -16,6 +16,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Path = System.Windows.Shapes.Path;
 using System.Windows.Threading;
+using VamPerf.PluginTrust;
 using VamPerf.SmartLoading;
 
 namespace VamPerf.LoadingOverlay
@@ -51,9 +52,10 @@ namespace VamPerf.LoadingOverlay
         private OverlayState _st;
         private IntPtr _hwnd, _vam;
         private DateTime _shownAt, _fadeAt, _lastFrame;
-        private bool _shown, _fading, _detailsOn, _keyWasDown, _escWasDown, _music, _rendering;
-        private int _lastSeq = -1, _dumpNext, _cardToken, _prevCardToken;
-        private DateTime _cardTokenAt = DateTime.MinValue;
+        private bool _shown, _fading, _detailsOn, _keyWasDown, _escWasDown, _music, _rendering, _ghost;
+        private int _lastSeq = -1, _dumpNext, _frames;
+        private readonly ShownList _card = new ShownList(); // which plugin list a click answers
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
         private string _artKey = "", _nonce = "", _escapedNonce;
         private double[] _dumpAt = new double[0];
         private bool _dumpEnd;
@@ -74,7 +76,7 @@ namespace VamPerf.LoadingOverlay
             _dumpAt = ds.ToArray();
             BuildUi();
             Content = _root;
-            // the window handle now (not at the first Show): owner and position are set BEFORE it is ever shown
+            // the window handle now (not at the first Show): it is placed over VaM BEFORE it is ever shown
             _hwnd = new WindowInteropHelper(this).EnsureHandle();
             int ex = GetWindowLong(_hwnd, GWL_EXSTYLE);
             SetWindowLong(_hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW); // no focus, no taskbar / Alt+Tab entry
@@ -122,6 +124,7 @@ namespace VamPerf.LoadingOverlay
             _spinner.HorizontalAlignment = HorizontalAlignment.Right; _spinner.VerticalAlignment = VerticalAlignment.Bottom;
             _time.FontFamily = new FontFamily("Segoe UI"); _time.Foreground = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255));
             _time.HorizontalAlignment = HorizontalAlignment.Right; _time.VerticalAlignment = VerticalAlignment.Bottom;
+            _time.MouseLeftButtonUp += (s, e) => { if (_ghost && !_fading) Escape("click"); };
             _root.Children.Add(_spinner); _root.Children.Add(_time);
 
             // one small warning icon (missing packages): click or key I = details
@@ -194,10 +197,11 @@ namespace VamPerf.LoadingOverlay
                 _lastSeq = s.Seq;
                 bool newLoad = _st == null || s.Nonce != _nonce;
                 _st = s;
-                if (newLoad) { _nonce = s.Nonce; _ease.Reset(); _detailsOn = false; _cardToken = 0; _prevCardToken = 0; }
+                if (newLoad) { _nonce = s.Nonce; _ease.Reset(); _detailsOn = false; _card.Clear(); }
                 Apply(newLoad);
             }
             if (_shown) { Track(); PollKey(); }
+            if (_shown && !_fading && Elapsed() > _st.MaxSeconds) TakeDown("time limit"); // SmartLoading's own runs inside VaM: a dead VaM never reaches it
         }
 
         private void Apply(bool newLoad)
@@ -215,14 +219,14 @@ namespace VamPerf.LoadingOverlay
             if (_st.Trust.Length > 0 && _st.TrustToken > 0)
             {
                 // the buttons answer exactly this list: its token goes back with the answer
-                if (_st.TrustToken != _cardToken) { if ((DateTime.UtcNow - _cardTokenAt).TotalSeconds >= 0.5) _prevCardToken = _cardToken; _cardToken = _st.TrustToken; _cardTokenAt = DateTime.UtcNow; } // a list nobody had time to read is never "the one before"
+                _card.Show(_st.TrustToken, _frames, _clock.Elapsed.TotalSeconds);
                 _trustText.Text = "This scene wants to run plugins from " + _st.Trust.Length + (_st.Trust.Length == 1 ? " package:" : " packages:") + "\n  " +
                     string.Join("\n  ", _st.Trust) + (_st.TrustMore > 0 ? "\n  (" + _st.TrustMore + " more package(s) asked next)" : "") +
                     "\n\nOnly allow plugins from sources you trust. 'Always' is remembered per package (VaM's own setting).";
                 if (_trustBox.Visibility != Visibility.Visible) _trustShownAt = DateTime.UtcNow;
                 _trustBox.Visibility = Visibility.Visible;
             }
-            else _trustBox.Visibility = Visibility.Collapsed;
+            else { _trustBox.Visibility = Visibility.Collapsed; _card.Clear(); }
             UpdateDetails();
             if (newLoad && _shown) StartMusic();
         }
@@ -232,9 +236,7 @@ namespace VamPerf.LoadingOverlay
             _shown = true; _fading = false; _shownAt = DateTime.UtcNow; _dumpNext = 0;
             GetAsyncKeyState(0x1B); // clears the "pressed since the last call" bit: an old Esc does not count
             _black.Opacity = 1;
-            if (_hwnd != IntPtr.Zero && _vam != IntPtr.Zero) SetWindowLongPtr(_hwnd, GWLP_HWNDPARENT, _vam); // owned by VaM: stays above it only
-            Track(); // placed over VaM before it is shown
-            Show();
+            Track(); // placed over VaM, then shown
             if (!_rendering) { CompositionTarget.Rendering += OnFrame; _rendering = true; _lastFrame = DateTime.UtcNow; }
             Program.Log("shown over VaM window 0x" + _vam.ToInt64().ToString("X"));
             StartMusic();
@@ -249,21 +251,40 @@ namespace VamPerf.LoadingOverlay
             Program.Log("hidden");
         }
 
-        // cover VaM's client area exactly (physical pixels)
+        // cover VaM's client area exactly (physical pixels), directly above VaM's window and below whatever lies over VaM.
+        // Never owned by VaM's window: Windows then joins both input queues (a click here waits until a frozen VaM reads its
+        // own keys) and showing the overlay raises VaM above the program in use
         private void Track()
         {
             if (_hwnd == IntPtr.Zero || _vam == IntPtr.Zero) return;
+            var vam = VamOnScreen();
             RECT r; POINT o = new POINT();
-            if (!GetClientRect(_vam, out r) || !ClientToScreen(_vam, ref o)) return;
-            if (IsIconic(_vam)) { if (IsVisible) Hide(); return; }
-            if (!IsVisible && _shown) Show();
-            SetWindowPos(_hwnd, IntPtr.Zero, o.X, o.Y, r.Right - r.Left, r.Bottom - r.Top, SWP_NOACTIVATE | SWP_NOZORDER);
+            if (!GetClientRect(vam, out r) || !ClientToScreen(vam, ref o)) return;
+            int cloaked; // VaM is on another virtual desktop (a window like ours, without an owner or a taskbar entry, is on all of them)
+            if (IsIconic(vam) || DwmGetWindowAttribute(vam, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) { if (IsVisible) Hide(); return; }
+            Place(vam, o, r);
+            if (!IsVisible && _shown) { Show(); Place(vam, o, r); }
+        }
+
+        private void Place(IntPtr vam, POINT o, RECT r)
+        {
+            var above = GetWindow(vam, 3 /* GW_HWNDPREV; none = the top */);
+            SetWindowPos(_hwnd, above, o.X, o.Y, r.Right - r.Left, r.Bottom - r.Top, SWP_NOACTIVATE | SWP_NOOWNERZORDER | (above == _hwnd ? SWP_NOZORDER : 0));
+        }
+
+        // VaM's window, or the "Not Responding" window Windows shows in its place (undocumented user32 call: without it VaM's own)
+        private IntPtr VamOnScreen()
+        {
+            var g = IntPtr.Zero;
+            try { g = GhostWindowFromHungWindow(_vam); } catch (EntryPointNotFoundException) { }
+            _ghost = g != IntPtr.Zero;
+            return _ghost ? g : _vam;
         }
 
         private void PollKey()
         {
             var fg = GetForegroundWindow();
-            bool ours = fg == _vam || fg == _hwnd;
+            bool ours = fg == _vam || fg == _hwnd; // the "Not Responding" window is a system process's: Windows gives us no key state while it is in front (OnFrame offers a click instead)
             bool down = ours && (GetAsyncKeyState(0x49) & 0x8000) != 0; // I
             if (down && !_keyWasDown) { _detailsOn = !_detailsOn; UpdateDetails(); }
             _keyWasDown = down;
@@ -273,16 +294,26 @@ namespace VamPerf.LoadingOverlay
             short es = GetAsyncKeyState(0x1B);
             bool mods = (GetAsyncKeyState(0x11) & 0x8000) != 0 || (GetAsyncKeyState(0x12) & 0x8000) != 0 || (GetAsyncKeyState(0x5B) & 0x8000) != 0 || (GetAsyncKeyState(0x5C) & 0x8000) != 0;
             bool esc = ours && !mods && ((es & 0x8000) != 0 || (es & 1) != 0);
-            if (esc && !_escWasDown && !_fading)
-            {
-                // its own file: never overwrites a card answer that SmartLoading has not read yet
-                try { AnswerFile.Write(_escapeFile, _nonce, AnswerFile.Escape, 0); } catch (Exception e) { Program.Log("escape not sent: " + e.Message); }
-                _trustBox.Visibility = Visibility.Collapsed; // no card click can follow the Esc
-                _escapedNonce = _nonce; _fading = true; _fadeAt = DateTime.UtcNow;
-                Program.Log("Esc: taken down");
-            }
+            if (esc && !_escWasDown && !_fading) Escape("Esc");
             _escWasDown = esc;
         }
+
+        private void Escape(string why)
+        {
+            // its own file: never overwrites a card answer that SmartLoading has not read yet
+            try { AnswerFile.Write(_escapeFile, _nonce, AnswerFile.Escape, 0); } catch (Exception e) { Program.Log("escape not sent: " + e.Message); }
+            TakeDown(why);
+        }
+
+        private void TakeDown(string why)
+        {
+            _trustBox.Visibility = Visibility.Collapsed; // no card click can follow
+            _escapedNonce = _nonce; _fading = true; _fadeAt = DateTime.UtcNow;
+            Program.Log(why + ": taken down");
+        }
+
+        // seconds since the load started
+        private double Elapsed() { return _st.LoadStartMs > 0 ? (DateTime.UtcNow - Epoch).TotalSeconds - _st.LoadStartMs / 1000.0 : (DateTime.UtcNow - _shownAt).TotalSeconds; }
 
         private void UpdateDetails()
         {
@@ -305,6 +336,8 @@ namespace VamPerf.LoadingOverlay
             double dt = Math.Min(0.1, (now - _lastFrame).TotalSeconds); _lastFrame = now;
             if (!_shown || _st == null) return;
             double t = (now - _shownAt).TotalSeconds;
+            _frames++;
+            if (_trustBox.Visibility == Visibility.Visible) _card.Show(_st.TrustToken, _frames, _clock.Elapsed.TotalSeconds);
             // artwork: shot k for ShotSeconds each (crossfade); zoom 1.04 -> 1.14 and a slow pan per shot
             int n = Math.Max(1, _shots.Count);
             // one picture: one slow motion over the whole load, no restart; several: each its own motion + crossfade
@@ -323,11 +356,13 @@ namespace VamPerf.LoadingOverlay
             _art[0].Opacity = 1; _art[1].Opacity = Smooth(cross);
             if (_shots.Count > 1 && f > ShotSeconds - Crossfade && cross >= 0.999) { } // next frame k advances
             // progress: real steps + time-based creep (never stuck, never back)
-            double elapsed = _st.LoadStartMs > 0 ? (DateTime.UtcNow - Epoch).TotalMilliseconds / 1000.0 - _st.LoadStartMs / 1000.0 : t;
+            double elapsed = Elapsed();
             float p = _ease.Step((float)dt, _st.Progress, (float)elapsed, _st.LastSeconds, _st.Mode == "fadeout");
             _track.Width = ActualWidth; _bar.Width = ActualWidth * p;
             _spin.Angle = (_spin.Angle + dt * 280) % 360;
-            if (_st.LastSeconds > 0)
+            _time.Cursor = _ghost ? Cursors.Hand : null;
+            if (_ghost) _time.Text = "VaM does not respond right now. Click here to hide this screen.";
+            else if (_st.LastSeconds > 0)
             {
                 double left = _st.LastSeconds - elapsed;
                 _time.Text = left > 1.5 ? string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}", (int)(left / 60), (int)left % 60) : "almost there";
@@ -408,13 +443,14 @@ namespace VamPerf.LoadingOverlay
         private void Answer(string action)
         {
             // the list that has been on the card for 0.5 s; a card that changed under the pointer: the list before it
-            int token = (DateTime.UtcNow - _cardTokenAt).TotalSeconds >= 0.5 ? _cardToken : _prevCardToken;
+            int token = _card.ForClick(_frames, _clock.Elapsed.TotalSeconds);
             if (token <= 0) { Program.Log("plugin answer ignored: the card had just changed"); return; }
             try
             {
                 AnswerFile.Write(_answerFile, _nonce, action, token); // bound to this load AND to the list on the card
-                _trustBox.Visibility = Visibility.Collapsed;
-                Program.Log("plugin answer: " + action + " for list " + token + (token != _cardToken ? " (the card changed just before the click)" : ""));
+                _card.Answered(token);
+                if (token == _st.TrustToken) _trustBox.Visibility = Visibility.Collapsed; // else the list on the card still waits
+                Program.Log("plugin answer: " + action + " for list " + token + (token != _st.TrustToken ? " (the card changed just before the click)" : ""));
             }
             catch (Exception e) { Program.Log("answer failed: " + e.Message); }
         }
@@ -492,8 +528,8 @@ namespace VamPerf.LoadingOverlay
         private delegate bool EnumProc(IntPtr h, IntPtr l);
         [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
         [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
-        private const int GWL_EXSTYLE = -20, GWLP_HWNDPARENT = -8, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
-        private const uint SWP_NOACTIVATE = 0x0010, SWP_NOZORDER = 0x0004;
+        private const int GWL_EXSTYLE = -20, DWMWA_CLOAKED = 14, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x00000080;
+        private const uint SWP_NOACTIVATE = 0x0010, SWP_NOZORDER = 0x0004, SWP_NOOWNERZORDER = 0x0200;
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
@@ -506,7 +542,8 @@ namespace VamPerf.LoadingOverlay
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hgt, uint flags);
         [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr h, int i);
         [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr h, int i, int v);
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr h, int i, IntPtr v);
+        [DllImport("user32.dll")] private static extern IntPtr GhostWindowFromHungWindow(IntPtr h);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
         [DllImport("winmm.dll", CharSet = CharSet.Unicode)] private static extern int mciSendString(string cmd, StringBuilder ret, int n, IntPtr cb);

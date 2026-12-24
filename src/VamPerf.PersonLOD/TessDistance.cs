@@ -11,8 +11,8 @@ namespace VamPerf.PersonLOD
     /// mask, never below 1 = no tessellation). Up to NearM from the viewer nothing is touched (identical to VaM); from
     /// NearM to FarM the value goes linearly from VaM's own down to 1; beyond FarM the zone is drawn untessellated.
     /// The shaders use fractional tessellation, so the change is continuous (no popping).
-    /// Distance = from the viewer (VaM's centre camera target: headset or desktop camera) to the box around the Person's
-    /// bones. Runtime only: just the float _Tess on the Person's own GPU material copies changes, and VaM's value goes back
+    /// Distance = from the viewer (VaM's centre camera target: headset or desktop camera), or from a nearer camera that films
+    /// the Person (Watched.cs), to the box around its bones. Runtime only: just the float _Tess on the Person's own GPU material copies changes, and VaM's value goes back
     /// when the Person is near again, when the part is switched off and when the plugin is destroyed. A value VaM itself
     /// writes meanwhile (the user moving the Tessellation slider) is noticed and becomes the new base value.
     /// </summary>
@@ -69,10 +69,10 @@ namespace VamPerf.PersonLOD
             if (ForceDistanceM >= 0f) d = ForceDistanceM;
             else
             {
-                Vector3 cam, min, max; float scale;
-                if (!Viewer.Position(out cam) || !PersonBounds.BonesBox(skin.root, out min, out max, out scale)) return;
+                Vector3 min, max; float scale;
+                if (!PersonBounds.BonesBox(skin.root, out min, out max, out scale)) return;
                 var box = new Bounds(); box.SetMinMax(min, max);
-                d = Mathf.Sqrt(box.SqrDistance(cam));
+                if (!Watched.Distance(box, skin.gameObject.layer, out d)) return;
             }
             s.Distance = d;
             float t = FarM > NearM ? Mathf.Clamp01((d - NearM) / (FarM - NearM)) : (d > NearM ? 1f : 0f);

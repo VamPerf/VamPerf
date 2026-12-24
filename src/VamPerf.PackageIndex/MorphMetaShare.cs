@@ -11,7 +11,8 @@ namespace VamPerf.PackageIndex
     /// DAZMorph.LoadMetaFromJSON parses the same morph .vmi JSON for every Person (~15k morphs each, 0.6 s per Scene A
     /// load, Enum.Parse per formula). The JSONNode comes from VarPackage.GetJSONCache, i.e. the same object for every
     /// Person, so the parsed result is remembered per JSONNode and copied onto the next DAZMorph. Data only: each
-    /// DAZMorph gets its own new DAZMorphFormula objects. Dropped on every package-index change.
+    /// DAZMorph gets its own new DAZMorphFormula objects. Dropped on every package-index change. Loose morph files are parsed
+    /// into a new node every time, so they could never hit and are not kept.
     /// </summary>
     internal static class MorphMetaShare
     {
@@ -33,6 +34,7 @@ namespace VamPerf.PackageIndex
 
         private static readonly object Gate = new object();
         private static readonly Dictionary<JSONNode, Meta> Cache = new Dictionary<JSONNode, Meta>(new RefEq());
+        [ThreadStatic] private static JSONNode _fromPackage;
         private static bool _verify;
         private static int _hits, _misses, _mismatches;
         private static ManualLogSource _log;
@@ -45,10 +47,12 @@ namespace VamPerf.PackageIndex
             var fm = typeof(MVR.FileManagement.FileManager);
             var refresh = Compat.Find(log, fm, "Refresh", typeof(void));
             var clearAll = Compat.Find(log, fm, "ClearAll", typeof(void));
-            if (load == null || refresh == null || clearAll == null) { log.LogWarning("MorphMetaShare disabled."); return; }
+            var cached = Compat.Find(log, typeof(MVR.FileManagement.VarPackage), "GetJSONCache", typeof(JSONNode), typeof(string));
+            if (load == null || refresh == null || clearAll == null || cached == null) { log.LogWarning("MorphMetaShare disabled."); return; }
             var inv = new HarmonyMethod(typeof(MorphMetaShare).GetMethod(nameof(Invalidate), BindingFlags.Static | BindingFlags.NonPublic));
             harmony.Patch(refresh, inv, inv);
             harmony.Patch(clearAll, inv);
+            harmony.Patch(cached, null, new HarmonyMethod(typeof(MorphMetaShare).GetMethod(nameof(PackageNode), BindingFlags.Static | BindingFlags.NonPublic)));
             harmony.Patch(load,
                 new HarmonyMethod(typeof(MorphMetaShare).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic)),
                 new HarmonyMethod(typeof(MorphMetaShare).GetMethod(nameof(Postfix), BindingFlags.Static | BindingFlags.NonPublic)));
@@ -67,6 +71,8 @@ namespace VamPerf.PackageIndex
             }
         }
 
+        private static void PackageNode(JSONNode __result) { _fromPackage = __result; }
+
         private static bool Prefix(DAZMorph __instance, JSONNode metan, out Meta __state)
         {
             __state = null;
@@ -83,6 +89,7 @@ namespace VamPerf.PackageIndex
         {
             if (metan == null) return;
             if (__state != null) { Compare(__state, __instance); return; }
+            if (!ReferenceEquals(metan, _fromPackage)) return;
             var m = Snapshot(metan, __instance);
             lock (Gate) if (!Cache.ContainsKey(metan)) Cache[metan] = m;
         }

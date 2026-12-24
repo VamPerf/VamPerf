@@ -21,7 +21,8 @@ namespace VamPerf.SkinShader
         private static readonly string[] AllKeywords = { SliderStore.KwSss, SliderStore.KwRedEdge, SliderStore.KwTrans, SliderStore.KwSpec2 };
         internal const string KwPores = "VAMPERF_PORES"; // v0.3 pores slider (not part of the presets: they stay as the user tuned them)
         private ConfigEntry<float> _pores, _sweat, _flush, _liveSpeed;
-        private ConfigEntry<bool> _thickMap;
+        private ConfigEntry<bool> _thickMap, _transBlock;
+        internal const float TransBlockMeters = 0.04f; // how far past the skin the light's shadow map is asked: a thin part's own shadow (nose, ear, finger) is skipped
         internal bool ThicknessMapOn { get { return _thickMap.Value; } }
         internal float Sweat { get { return SliderStore.Snap(_sweat.Value); } }
         internal float Flush { get { return SliderStore.Snap(_flush.Value); } }
@@ -60,6 +61,7 @@ namespace VamPerf.SkinShader
             _saveMyLook = cfg.Bind(Section, "Save as My look", false, "Tick to store the current sliders as My look (it unticks itself).");
             _pores = cfg.Bind(Section, "Pores", 0f, new ConfigDescription("Micro detail: fine pores in the skin's sheen (highlights break up like real skin; fades out at distance). 0 = off and no cost. Not part of the presets.", r01));
             _thickMap = cfg.Bind(Section, "Translucency thickness map", false, "Translucency only: use the real skin thickness (baked once per character mesh, a short hitch: ears, nose, fingers glow, thick parts do not) instead of the curvature guess. Changes how translucency looks in every preset that uses it.");
+            _transBlock = cfg.Bind(Section, "Translucency blocked by walls", false, "Translucency only: a wall, another Person or an object between a lamp and the ear, nose or finger stops the glow (off: light from behind shines through everything). Point and spot lights with shadows; blockers closer than 4 cm to the skin are missed. Changes how translucency looks in every preset that uses it.");
             _sweat = cfg.Bind(Section, "Sweat", 0f, new ConfigDescription("Sweat / wetness: the skin gets wetter (glossier, sharper highlights, slightly darker), slowly over time and faster while a Person moves; mostly face, neck, chest and back. This sets the maximum. 0 = off and no cost. Not part of the presets.", r01));
             _flush = cfg.Bind(Section, "Flush", 0f, new ConfigDescription("Flush: cheeks, ears, neck and chest redden while a Person moves and fade when they rest. This sets the maximum. 0 = off and no cost. Not part of the presets.", r01));
             _liveSpeed = cfg.Bind(Section, "Sweat and flush speed", 1f, new ConfigDescription("How fast sweat and flush build up and fade (1 = sweat over minutes, flush over seconds; 2 = twice as fast).", new AcceptableValueRange<float>(0.1f, 10f)));
@@ -90,6 +92,7 @@ namespace VamPerf.SkinShader
 
             foreach (var e in new[] { _sss, _red, _trans, _spec2, _thin }) e.SettingChanged += OnLookChanged;
             foreach (var e in new[] { _m1, _m2, _pores, _sweat, _flush, _liveSpeed }) e.SettingChanged += OnTuningChanged;
+            _transBlock.SettingChanged += OnTuningChanged;
             _preset.SettingChanged += OnPresetChanged;
             _saveMyLook.SettingChanged += OnSaveMyLook;
             SetTuning();
@@ -102,6 +105,7 @@ namespace VamPerf.SkinShader
         private void SetTuning()
         {
             Shader.SetGlobalFloat("_VamPerfTransThin", _thin.Value);
+            Shader.SetGlobalFloat("_VamPerfTransBlock", _transBlock.Value ? TransBlockMeters : 0f);
             Shader.SetGlobalFloat("_VamPerfSpec2M1", _m1.Value);
             Shader.SetGlobalFloat("_VamPerfSpec2M2", _m2.Value);
             Shader.SetGlobalFloat("_VamPerfSpec2Gain", Spec2Gain);
@@ -235,7 +239,7 @@ namespace VamPerf.SkinShader
             return new System.Collections.Generic.Dictionary<string, float>
             {
                 { "Roughness1", _m1.Value }, { "Roughness2", _m2.Value }, { "Pores", _pores.Value }, { "Sweat", _sweat.Value }, { "Flush", _flush.Value },
-                { "LiveSpeed", _liveSpeed.Value }, { "ThicknessMap", _thickMap.Value ? 1f : 0f },
+                { "LiveSpeed", _liveSpeed.Value }, { "ThicknessMap", _thickMap.Value ? 1f : 0f }, { "TransBlock", _transBlock.Value ? 1f : 0f },
             };
         }
 
@@ -249,6 +253,7 @@ namespace VamPerf.SkinShader
             if (x.TryGetValue("Flush", out v)) _flush.Value = v;
             if (x.TryGetValue("LiveSpeed", out v)) _liveSpeed.Value = v;
             if (x.TryGetValue("ThicknessMap", out v)) _thickMap.Value = v >= 0.5f;
+            if (x.TryGetValue("TransBlock", out v)) _transBlock.Value = v >= 0.5f;
         }
 
         /// <summary>Debug.Sweep: move one slider by name (Sss, RedEdges, Trans, Spec2) without saving anything.</summary>

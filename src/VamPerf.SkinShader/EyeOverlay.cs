@@ -21,7 +21,7 @@ namespace VamPerf.SkinShader
         private readonly Shader _wet, _socket;
         private readonly Harmony _harmony;
         private float _wetAmount, _socketAmount;
-        private sealed class Skin { public int Cornea = -1, Sclera = -1, Iris = -1; public Material Wet, WetSclera, Socket; public Transform LEye, REye; public bool Looked, Told, Fitted, Good; public Vector3 OffL, OffR, AxisL = Vector3.forward, AxisR = Vector3.forward, DomeL, DomeR; public int Layer; public bool LightsTold; }
+        private sealed class Skin { public int Cornea = -1, Sclera = -1, Iris = -1; public Material Wet, WetSclera, Socket; public Transform LEye, REye; public bool Looked, Told, Fitted, Good; public Vector3 OffL, OffR, AxisL = Vector3.forward, AxisR = Vector3.forward, DomeL, DomeR; public int Layer; public bool LightsTold; public int Refits; public float RefitAt; }
         private readonly Dictionary<DAZSkinV2, Skin> _skins = new Dictionary<DAZSkinV2, Skin>();
         private static FieldInfo _fSuspend, _fMesh, _fSmoothing;
         private static readonly int WetId = Shader.PropertyToID("_VamPerfEyeWet"), SocketId = Shader.PropertyToID("_VamPerfEyeSocket"),
@@ -71,6 +71,7 @@ namespace VamPerf.SkinShader
             Skin s;
             if (!_skins.TryGetValue(skin, out s)) _skins[skin] = s = Prepare(skin);
             if (s == null) return;
+            if (s.RefitAt > 0f && Time.unscaledTime >= s.RefitAt) s.Fitted = false;
             ComputeBuffer verts, normals;
             if (skin.delayDisplayOneFrame) { verts = skin.delayedVertsBuffer; normals = skin.delayedNormalsBuffer; }
             else { verts = (bool)_fSmoothing.GetValue(skin) ? skin.smoothedVertsBuffer : skin.rawVertsBuffer; normals = skin.normalsBuffer; }
@@ -114,7 +115,7 @@ namespace VamPerf.SkinShader
         // white, axis = towards its cornea's centroid; kept in the bone's local space, so they follow the eye's motion.
         private void Fit(Skin s, Mesh mesh, ComputeBuffer verts, Vector3 offset, string who)
         {
-            s.Fitted = true; s.Good = false; // (a refit after a load that fails leaves no old centres behind)
+            s.Fitted = true; s.RefitAt = 0f; s.Good = false; // (a refit after a load that fails leaves no old centres behind)
             if (s.Sclera < 0 || verts.count <= 0 || verts.stride != 12) return;
             var pos = new Vector3[verts.count];
             verts.GetData(pos); // one read-back per skin
@@ -133,7 +134,7 @@ namespace VamPerf.SkinShader
                     else if (left) { cl += p; ml++; } else { cr += p; mr++; }
                 }
             }
-            if (nl == 0 || nr == 0) { _log.LogWarning("SkinShader eyes: " + who + ": eye whites not found per eye: no socket shade"); return; }
+            if (nl == 0 || nr == 0) { _log.LogWarning("SkinShader eyes: " + who + ": eye whites not found per eye: no socket shade" + Refit(s)); return; }
             Vector3 centreL = sl / nl, centreR = sr / nr;
             s.OffL = s.LEye.InverseTransformPoint(centreL); s.OffR = s.REye.InverseTransformPoint(centreR);
             if (ml > 0) s.AxisL = s.LEye.InverseTransformDirection((cl / ml - centreL).normalized);
@@ -170,7 +171,16 @@ namespace VamPerf.SkinShader
             _log.LogInfo("SkinShader eyes: " + who + " eyeball centres " + (Vector3.Distance(centreL, s.LEye.position) * 1000f).ToString("F1") + " / " +
                 (Vector3.Distance(centreR, s.REye.position) * 1000f).ToString("F1") + " mm from the eye bones, axes " +
                 Vector3.Angle(s.LEye.TransformDirection(s.AxisL), s.LEye.forward).ToString("F1") + " / " + Vector3.Angle(s.REye.TransformDirection(s.AxisR), s.REye.forward).ToString("F1") +
-                " deg from their forward, eye centres " + (Vector3.Distance(centreL, centreR) * 1000f).ToString("F0") + " mm apart");
+                " deg from their forward, eye centres " + (Vector3.Distance(centreL, centreR) * 1000f).ToString("F0") + " mm apart" +
+                (Mathf.Max(Vector3.Distance(centreL, s.LEye.position), Vector3.Distance(centreR, s.REye.position)) > 0.03f ? Refit(s) : ""));
+        }
+
+        // the fit may have seen a skin VaM had not posed yet (a Person added or changed in play): again after 1, 2, 4, 8 and 16 s, then as it is
+        private static string Refit(Skin s)
+        {
+            if (s.Refits >= 5) return "";
+            s.RefitAt = Time.unscaledTime + (1 << s.Refits++);
+            return ", fitted again in " + (1 << (s.Refits - 1)) + " s";
         }
 
         // a zone VaM itself draws right now (enabled, its material there, not hidden: a looks item with its own eyes hides VaM's
@@ -234,6 +244,8 @@ namespace VamPerf.SkinShader
         private readonly Vector4[] _lp = new Vector4[4], _lc = new Vector4[4];
         private readonly float[] _score = new float[4];
         private static readonly LightType[] Types = { LightType.Point, LightType.Spot, LightType.Directional };
+        private readonly List<Light> _lights = new List<Light>(); // the lights on _lightsLayer, looked up twice a second (Light.GetLights makes a new array per call)
+        private int _lightsLayer = -1; private float _lightsNext;
         private void PreRender(Camera cam)
         {
             if (_wetAmount <= 0f || _skins.Count == 0) return;
@@ -244,32 +256,37 @@ namespace VamPerf.SkinShader
                     if (s == null || !s.Good || s.LEye == null || s.REye == null) continue;
                     Vector3 at = (s.LEye.position + s.REye.position) * 0.5f;
                     for (int k = 0; k < 4; k++) { _lp[k] = Vector4.zero; _lc[k] = Vector4.zero; _score[k] = 0f; }
-                    foreach (var type in Types)
-                        foreach (var l in Light.GetLights(type, s.Layer))
+                    if (s.Layer != _lightsLayer || Time.unscaledTime >= _lightsNext)
+                    {
+                        _lights.Clear(); _lightsLayer = s.Layer; _lightsNext = Time.unscaledTime + 0.5f;
+                        foreach (var type in Types) _lights.AddRange(Light.GetLights(type, s.Layer));
+                    }
+                    foreach (var l in _lights)
+                    {
+                        if (l == null || !l.isActiveAndEnabled || l.intensity <= 0f) continue;
+                        var type = l.type;
+                        Color c = (l.color * l.intensity).linear;
+                        float w = 1f; Vector4 pos;
+                        if (type == LightType.Directional) { var fw = -l.transform.forward; pos = new Vector4(fw.x, fw.y, fw.z, 0f); }
+                        else
                         {
-                            if (l == null || !l.isActiveAndEnabled || l.intensity <= 0f) continue;
-                            Color c = (l.color * l.intensity).linear;
-                            float w = 1f; Vector4 pos;
-                            if (type == LightType.Directional) { var fw = -l.transform.forward; pos = new Vector4(fw.x, fw.y, fw.z, 0f); }
-                            else
+                            Vector3 d = at - l.transform.position;
+                            float q = d.sqrMagnitude / Mathf.Max(l.range * l.range, 1e-6f);
+                            if (q >= 1f) continue;
+                            w = 1f / (1f + 25f * q) * Mathf.Clamp01((1f - q) * 5f); // Unity's point falloff, faded to 0 at the range
+                            if (type == LightType.Spot)
                             {
-                                Vector3 d = at - l.transform.position;
-                                float q = d.sqrMagnitude / Mathf.Max(l.range * l.range, 1e-6f);
-                                if (q >= 1f) continue;
-                                w = 1f / (1f + 25f * q) * Mathf.Clamp01((1f - q) * 5f); // Unity's point falloff, faded to 0 at the range
-                                if (type == LightType.Spot)
-                                {
-                                    float cosA = Vector3.Dot(l.transform.forward, d.normalized), cosOut = Mathf.Cos(l.spotAngle * 0.5f * Mathf.Deg2Rad);
-                                    w *= Mathf.Clamp01((cosA - cosOut) / Mathf.Max(1f - cosOut, 1e-4f) * 4f);
-                                }
-                                pos = new Vector4(l.transform.position.x, l.transform.position.y, l.transform.position.z, l.range);
+                                float cosA = Vector3.Dot(l.transform.forward, d.normalized), cosOut = Mathf.Cos(l.spotAngle * 0.5f * Mathf.Deg2Rad);
+                                w *= Mathf.Clamp01((cosA - cosOut) / Mathf.Max(1f - cosOut, 1e-4f) * 4f);
                             }
-                            float score = (c.r + c.g + c.b) * w;
-                            int slot = -1;
-                            for (int k = 0; k < 4; k++) if (score > _score[k] && (slot < 0 || _score[k] < _score[slot])) slot = k;
-                            if (slot < 0) continue;
-                            _score[slot] = score; _lp[slot] = pos; _lc[slot] = new Vector4(c.r * w, c.g * w, c.b * w, 0f);
+                            pos = new Vector4(l.transform.position.x, l.transform.position.y, l.transform.position.z, l.range);
                         }
+                        float score = (c.r + c.g + c.b) * w;
+                        int slot = -1;
+                        for (int k = 0; k < 4; k++) if (score > _score[k] && (slot < 0 || _score[k] < _score[slot])) slot = k;
+                        if (slot < 0) continue;
+                        _score[slot] = score; _lp[slot] = pos; _lc[slot] = new Vector4(c.r * w, c.g * w, c.b * w, 0f);
+                    }
                     if (!s.LightsTold) { s.LightsTold = true; _log.LogInfo("SkinShader eyes: wet film lights at the eyes (layer " + s.Layer + "): " + string.Format("{0:F3} / {1:F3} / {2:F3} / {3:F3}", _score[0], _score[1], _score[2], _score[3]) + " (colour x falloff, 0 = none)"); }
                     s.Wet.SetVectorArray(LightPosId, _lp); s.Wet.SetVectorArray(LightColId, _lc);
                     s.WetSclera.SetVectorArray(LightPosId, _lp); s.WetSclera.SetVectorArray(LightColId, _lc);
@@ -301,7 +318,7 @@ namespace VamPerf.SkinShader
         /// eye morphs, and a fit made during a load may have seen a skin not posed yet.</summary>
         public void Prune()
         {
-            foreach (var kv in _skins) if (kv.Key != null && kv.Value != null) kv.Value.Fitted = false;
+            foreach (var kv in _skins) if (kv.Key != null && kv.Value != null) { kv.Value.Fitted = false; kv.Value.Refits = 0; }
             var dead = new List<DAZSkinV2>();
             foreach (var kv in _skins) if (kv.Key == null) dead.Add(kv.Key);
             foreach (var k in dead) { var s = _skins[k]; if (s != null) { UnityEngine.Object.Destroy(s.Wet); UnityEngine.Object.Destroy(s.WetSclera); UnityEngine.Object.Destroy(s.Socket); } _skins.Remove(k); }

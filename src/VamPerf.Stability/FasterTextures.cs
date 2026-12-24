@@ -19,7 +19,8 @@ namespace VamPerf.Stability
     /// 1. Ahead: a few worker threads of ours call VaM's own QueuedImage.Process for images further down VaM's queue, so that
     ///    VaM's worker and main thread find them ready. A lock around Process (prefix + finalizer) makes sure VaM's worker
     ///    and ours never work on the same image. Left to VaM alone: the first image of the queue, images VaM will answer
-    ///    from its in-memory cache, a second request for an image that is already in flight, web images, thumbnails.
+    ///    from its in-memory cache, web images, thumbnails, and an image whose texture cache file one still in flight may write
+    ///    (reading that file at that moment fails, and the texture would stay missing).
     /// 2. More than one finished image per frame: after VaM's own Update of the loader, the same Update is run again while
     ///    the first image of the queue is ready and a time budget lasts (thumbnails: always; textures: only while a scene
     ///    loads, so that a running scene gets no longer frames than VaM gives it).
@@ -37,7 +38,7 @@ namespace VamPerf.Stability
         private readonly PropertyInfo _qSig;
         private readonly Queue<object> _work = new Queue<object>();
         private readonly HashSet<object> _taken = new HashSet<object>();
-        private readonly HashSet<string> _sigs = new HashSet<string>();
+        private readonly HashSet<string> _keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase); // TextureKey of everything in _taken
         private readonly List<object> _prune = new List<object>();
         private Thread[] _pool;
         private volatile bool _stop;
@@ -107,6 +108,7 @@ namespace VamPerf.Stability
             _on = false; _stop = true;
             lock (_work) { _work.Clear(); Monitor.PulseAll(_work); }
             StabilityPlugin.Log.LogError("faster textures stopped for this session (VaM's own loader works alone again): " + e);
+            StabilityPlugin.Report("FasterTextures", VamPerf.Shared.ModuleStatus.Failed, "Stopped for this session after an error; VaM's own loader works alone.");
         }
 
         private void Work()
@@ -136,19 +138,19 @@ namespace VamPerf.Stability
                 if (il == null) return;
                 var queue = _queueF.GetValue(il) as LinkedList<ImageLoaderThreaded.QueuedImage>;
                 var cache = _texCacheF.GetValue(il) as IDictionary;
-                if (queue == null || queue.Count == 0) { if (_taken.Count > 0) { _taken.Clear(); _sigs.Clear(); } return; }
+                if (queue == null || queue.Count == 0) { if (_taken.Count > 0) { _taken.Clear(); _keys.Clear(); } return; }
                 // what we took and VaM has finished, cancelled or dropped since
                 _prune.Clear();
                 // (every 30th frame also what is no longer in VaM's queue at all: VaM can drop an image without marking it)
                 bool gone = UnityEngine.Time.frameCount % 30 == 0;
                 foreach (object t in _taken)
                     if ((bool)_qFinished.GetValue(t) || (bool)_qCancel.GetValue(t) || (bool)_qError.GetValue(t) || (gone && !queue.Contains((ImageLoaderThreaded.QueuedImage)t))) _prune.Add(t);
-                foreach (object t in _prune) { _taken.Remove(t); _sigs.Remove(_qSig.GetValue(t, null) as string ?? ""); }
+                foreach (object t in _prune) { _taken.Remove(t); _keys.Remove(Key((ImageLoaderThreaded.QueuedImage)t)); }
                 if (queue.Count < 2) return;   // only VaM's own head image is left
                 int waiting = _taken.Count, seen = 0;
-                // the first one belongs to VaM's own worker: never taken, and a later request for the SAME image waits for it
-                var head = queue.First.Value;
-                string headSig = head != null && !head.processed ? head.cacheSignature : null;
+                // the first one belongs to VaM's own worker: never taken, and a later request for the SAME image waits for it (also when it
+                // is read already: VaM writes its texture cache file when it finishes it)
+                string headKey = Key(queue.First.Value);
                 var node = queue.First.Next;
                 while (node != null && waiting < _maxAhead && seen < 64)
                 {
@@ -157,9 +159,9 @@ namespace VamPerf.Stability
                     if (qi == null || qi.processed || qi.cancel || qi.isThumbnail || _taken.Contains(qi)) continue;
                     string path = qi.imgPath;
                     if (string.IsNullOrEmpty(path) || path == "NULL" || path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
-                    string sig = qi.cacheSignature;
-                    if (!qi.skipCache && cache != null && cache.Contains(sig)) continue;  // VaM answers it from its memory cache
-                    if (sig == headSig || !_sigs.Add(sig)) continue;                       // the same image is already on its way
+                    if (!qi.skipCache && cache != null && cache.Contains(qi.cacheSignature)) continue;  // VaM answers it from its memory cache
+                    string key = Key(qi);
+                    if (string.Equals(key, headKey, StringComparison.OrdinalIgnoreCase) || !_keys.Add(key)) continue; // the same image is already on its way
                     _taken.Add(qi); waiting++; _ahead++;
                     lock (_work) { _work.Enqueue(qi); Monitor.Pulse(_work); }
                 }
@@ -172,6 +174,8 @@ namespace VamPerf.Stability
             }
             catch (Exception e) { Fail(e); }
         }
+
+        private static string Key(ImageLoaderThreaded.QueuedImage qi) { return qi == null || qi.imgPath == null ? "" : TextureKey.Of(qi.imgPath, qi.cacheSignature); }
 
         // After VaM's own Update of its loader: run it again while the first image is ready and the budget lasts.
         private static void UpdatePost(ImageLoaderThreaded __instance)

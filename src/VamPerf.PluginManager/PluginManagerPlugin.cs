@@ -27,7 +27,7 @@ namespace VamPerf.PluginManager
     /// - installed plugins: search, favourites, newest version, duplicates; known clashes are listed at the top.
     /// Any error: that action is skipped and logged; a failing timing hook leaves the plugin untimed.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf PluginManager", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf PluginManager", "1.0.0")]
     public partial class PluginManagerPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.pluginmanager";
@@ -90,14 +90,21 @@ namespace VamPerf.PluginManager
             if (_harmony == null) return;
             var sc = SuperController.singleton;
             if (sc == null) return;
-            if (sc.isLoading) { _wasLoading = _sawLoading = true; return; }
+            if (sc.isLoading)
+            {
+                _wasLoading = _sawLoading = true;
+                if (_waiting.Count > 0) { Logger.LogInfo("PluginManager: a scene load started: " + _waiting.Count + " setting(s) for plugins that never ran dropped"); _waiting.Clear(); }
+                return;
+            }
             float now = Time.realtimeSinceStartup;
             if (_wasLoading) { _wasLoading = false; _sharedPms = AtomScripts.SceneAndSession(); _nextScan = now + 1f; ApplyRulesLater(now + 2f); _loadedAt = now; _stepNext = 0; ParamsAfterLoad(now); StudioAfterLoad(); }
             ParamsTick(now);
+            _waiting.Tick(now);
             StudioTick(now);
             if (_rulesAt > 0f && now >= _rulesAt) { _rulesAt = -1f; ApplyRules(); }
             while (_stepNext < _steps.Count && now - _loadedAt >= _steps[_stepNext].Key) TestStep(_steps[_stepNext++].Value);
             _frames++;
+            HookSome(now);
             if (now >= _nextScan) { _nextScan = now + 2f; Scan(now); }
         }
 
@@ -111,27 +118,11 @@ namespace VamPerf.PluginManager
             foreach (var s in AtomScripts.Running(managers))
             {
                 if (s == null) continue;
-                var type = s.GetType();
-                if (_patched.Add(type))
-                    foreach (string name in new[] { "Update", "FixedUpdate", "LateUpdate" })
-                    {
-                        // the most derived one in the plugin's own class chain (a plugin whose per-frame code sits in a base
-                        // class showed 0.000 ms and "paused" while it kept running); VaM's MVRScript itself is never patched
-                        MethodInfo m = null;
-                        for (var t = type; t != null && t != typeof(MVRScript) && m == null; t = t.BaseType)
-                            m = t.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
-                        if (m == null || !_patchedMethods.Add(m)) continue; // a base method shared by several plugins: patched once
-                        try
-                        {
-                            _harmony.Patch(m, new HarmonyMethod(typeof(PluginManagerPlugin).GetMethod(nameof(Pre), BindingFlags.Static | BindingFlags.NonPublic)),
-                                finalizer: new HarmonyMethod(typeof(PluginManagerPlugin).GetMethod(nameof(Fin), BindingFlags.Static | BindingFlags.NonPublic)));
-                        }
-                        catch (Exception e) { Logger.LogWarning("PluginManager: cannot time " + type.FullName + "." + name + ": " + e.Message); }
-                    }
+                if (!_patched.Contains(s.GetType())) _unhooked = true;
                 var st = StatOf(s);
                 List<string> l;
                 if (!byAtom.TryGetValue(st.Atom, out l)) byAtom[st.Atom] = l = new List<string>();
-                l.Add(s.storeId ?? type.FullName);
+                l.Add(s.storeId ?? s.GetType().FullName);
             }
             // ms per frame over the last window
             float span = Math.Max(1, _frames);
@@ -144,6 +135,52 @@ namespace VamPerf.PluginManager
             c.AddRange(Clashes.Versions(PluginUrlsByAtom(managers)));
             if (string.Join("|", c.ToArray()) != string.Join("|", _clashes.ToArray())) foreach (var w in c) Logger.LogWarning("PluginManager: " + w);
             _clashes = c;
+        }
+
+        // Hooks cost ~1.4 ms per method and every load brings new plugin types: only while someone looks at the list, and a second
+        // method in one frame only if the first took under 1 ms (all at once froze a plugin-heavy scene after its load)
+        private float _panelAt = -10f;
+        private bool _unhooked;
+        private void HookSome(float now)
+        {
+            if (!_unhooked || (now - _panelAt > 1f && _steps.Count == 0)) return;
+            long until = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1000;
+            foreach (var s in _stats.Keys) if (s != null && !Hook(s.GetType(), until)) return;
+            _unhooked = false;
+            foreach (var st in _stats.Values) st.Ticks = 0; // the costs count from here: on the list in half a second
+            _frames = 0; _nextScan = now + 0.5f;
+        }
+
+        // the plugin type's own per-frame methods; false = no time left in this frame
+        private bool Hook(Type type, long until)
+        {
+            if (_patched.Contains(type)) return true;
+            foreach (string name in new[] { "Update", "FixedUpdate", "LateUpdate" })
+            {
+                // the most derived one in the plugin's own class chain (a plugin whose per-frame code sits in a base
+                // class showed 0.000 ms and "paused" while it kept running); VaM's MVRScript itself is never patched
+                MethodInfo m = null;
+                for (var t = type; t != null && t != typeof(MVRScript) && m == null; t = t.BaseType)
+                    m = t.GetMethod(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, Type.EmptyTypes, null);
+                if (m == null || _patchedMethods.Contains(m)) continue; // a base method shared by several plugins: patched once
+                if (Stopwatch.GetTimestamp() >= until) return false;
+                _patchedMethods.Add(m);
+                try
+                {
+                    _harmony.Patch(m, new HarmonyMethod(typeof(PluginManagerPlugin).GetMethod(nameof(Pre), BindingFlags.Static | BindingFlags.NonPublic)),
+                        finalizer: new HarmonyMethod(typeof(PluginManagerPlugin).GetMethod(nameof(Fin), BindingFlags.Static | BindingFlags.NonPublic)));
+                }
+                catch (Exception e) { Logger.LogWarning("PluginManager: cannot time " + type.FullName + "." + name + ": " + e.Message); }
+            }
+            _patched.Add(type);
+            return true;
+        }
+
+        private void SetPaused(MVRScript s, Stat st, bool on)
+        {
+            if (on) Hook(s.GetType(), long.MaxValue); // a pause works at once
+            st.Paused = on;
+            Logger.LogInfo("PluginManager: " + st.Name + " on " + st.Atom + (on ? " paused" : " running again"));
         }
 
         // the plugin urls each atom's plugin managers hold (session plugins: "(session)")
@@ -437,7 +474,7 @@ namespace VamPerf.PluginManager
                 _kitSettings.Clear();
                 foreach (JSONNode n in json["entries"].AsArray)
                 {
-                    if (n["kit"].Value.Length > 0 && (n["settings"] is JSONClass || n["actions"] is JSONArray)) _kitSettings[n["kit"].Value] = n;
+                    if (n["kit"].Value.Length > 0 && HasSettings(n)) _kitSettings[n["kit"].Value] = n;
                     entries.Add(new ProfileEntry { Id = n["id"].Value, Package = n["package"].Value, Kit = n["kit"].Value, Target = n["target"].Value, Mode = n["mode"].Value.Length > 0 ? n["mode"].Value : "both" });
                 }
                 bool vr = UnityEngine.XR.XRDevice.isPresent;
@@ -585,6 +622,7 @@ namespace VamPerf.PluginManager
 
         private void DrawScene(ConfigEntryBase entry)
         {
+            _panelAt = Time.realtimeSinceStartup;
             GUILayout.BeginVertical(GUILayout.Width(ColW));
             foreach (var w in _clashes) GUILayout.Label("! " + w, Wrap, GUILayout.Width(ColW));
             var rows = new List<KeyValuePair<MVRScript, Stat>>(_stats);
@@ -596,9 +634,9 @@ namespace VamPerf.PluginManager
                 if (kv.Value.Atom != atom) { atom = kv.Value.Atom; GUILayout.Label(atom, GUILayout.Width(ColW)); }
                 GUILayout.BeginHorizontal(GUILayout.Width(ColW));
                 GUILayout.Label("  " + Short(kv.Value.Name), Wrap, GUILayout.Width(ColW - 140));
-                GUILayout.Label(kv.Value.Ms.ToString("0.000", CultureInfo.InvariantCulture) + " ms", GUILayout.Width(66));
+                GUILayout.Label(_patched.Contains(kv.Key.GetType()) ? kv.Value.Ms.ToString("0.000", CultureInfo.InvariantCulture) + " ms" : "...", GUILayout.Width(66));
                 bool p = GUILayout.Toggle(kv.Value.Paused, "Pause", GUILayout.Width(66));
-                if (p != kv.Value.Paused) { kv.Value.Paused = p; Logger.LogInfo("PluginManager: " + kv.Value.Name + " on " + kv.Value.Atom + (p ? " paused" : " running again")); }
+                if (p != kv.Value.Paused) SetPaused(kv.Key, kv.Value, p);
                 GUILayout.EndHorizontal();
             }
             if (rows.Count == 0) GUILayout.Label("no plugins in this scene (or not scanned yet)", Wrap, GUILayout.Width(ColW));
@@ -721,7 +759,7 @@ namespace VamPerf.PluginManager
                         Logger.LogInfo(sb.ToString());
                         break;
                     case "pause": case "resume":
-                        foreach (var kv in _stats) if (kv.Key != null && kv.Value.Atom == w[1] && w.Length > 2 && kv.Value.Name.StartsWith(w[2], StringComparison.Ordinal)) { kv.Value.Paused = w[0] == "pause"; Logger.LogInfo("PluginManager: " + kv.Value.Name + " on " + kv.Value.Atom + (kv.Value.Paused ? " paused" : " running again")); }
+                        foreach (var kv in _stats) if (kv.Key != null && kv.Value.Atom == w[1] && w.Length > 2 && kv.Value.Name.StartsWith(w[2], StringComparison.Ordinal)) SetPaused(kv.Key, kv.Value, w[0] == "pause");
                         break;
                     case "savekit": if (atom != null && w.Length > 2) SaveKit(atom, w[2]); Logger.LogInfo("PluginManager test: " + _status); break;
                     case "addkit":

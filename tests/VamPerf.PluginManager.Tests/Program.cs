@@ -233,6 +233,95 @@ internal static class Program
             Eq(true, ParamText.Hsv("0.5,1,0.25", out hsv) && hsv[0] == 0.5f && hsv[2] == 0.25f, "colour as h,s,v");
             Eq(false, ParamText.Hsv("0.5,1", out hsv), "three values");
         });
+        // Life's scripts: each has VaM's own "enabled"; what a kit's settings leave in them
+        Func<KitSettings, string> onLife = k =>
+        {
+            var scripts = new Dictionary<string, Dictionary<string, string>>
+            {
+                { "MacGruber.Breathing", new Dictionary<string, string> { { "enabled", "true" }, { "Speed", "1" } } },
+                { "MacGruber.Gaze", new Dictionary<string, string> { { "enabled", "true" } } },
+            };
+            foreach (var s in scripts) k.Apply(s.Key, (name, value) => { if (!s.Value.ContainsKey(name)) return false; s.Value[name] = value; return true; });
+            return scripts["MacGruber.Breathing"]["enabled"] + " " + scripts["MacGruber.Breathing"]["Speed"] + " / " + scripts["MacGruber.Gaze"]["enabled"];
+        };
+        Test("Kit_ClassSettings_OnlyTheNamedClassChanges", () =>
+        {
+            var k = new KitSettings(new Dictionary<string, string> { { "enabled", "false" } }, new Dictionary<string, Dictionary<string, string>>
+            {
+                { "MacGruber.Gaze", new Dictionary<string, string> { { "enabled", "false" }, { "Gone", "1" } } },
+                { "MacGruber.Heartbeat", new Dictionary<string, string> { { "enabled", "false" } } },
+            });
+            Eq("true 1 / false", onLife(k), "Gaze off, breathing still on (the flat list beside it is not used)");
+            Eq(1, k.Set, "one setting set");
+            Eq("MacGruber.Gaze.Gone, MacGruber.Heartbeat.enabled", string.Join(", ", k.Missing), "named with their class");
+        });
+        Test("Kit_FlatSettings_OfAnOlderFileReachEveryScript", () =>
+        {
+            var k = new KitSettings(new Dictionary<string, string> { { "enabled", "false" }, { "Speed", "2" }, { "Gone", "1" } }, null);
+            Eq("false 2 / false", onLife(k), "as before");
+            Eq(2, k.Set, "two set"); Eq("Gone", string.Join(", ", k.Missing), "no script has it");
+            Eq(0, new KitSettings(null, null).Set, "an entry with actions only");
+        });
+        Test("Waiting_AKitWaitsForEveryPluginOfIt", () =>
+        {
+            var state = new Dictionary<string, PluginState> { { "trusted", PluginState.Runs }, { "asked", PluginState.Asking } };
+            var log = new List<string>(); var w = new WaitingPlugins<string>(); float t = 100f;
+            Action<float> run = sec => { for (float e = t + sec; t < e; t += 0.1f) w.Tick(t); };
+            foreach (var p in state.Keys) { string q = p; w.Add(q, t, () => state[q], why => log.Add(q + ":" + (why ?? "ok"))); }
+            w.Tick(t);
+            Eq(0, log.Count, "not before the scripts have had some frames of their own");
+            run(2);
+            Eq("trusted:ok", string.Join("|", log), "the trusted one gets its settings, the other one waits");
+            run(300);
+            Eq(true, w.Has("asked") && !w.Has("trusted"), "still waiting for the user's answer after five minutes");
+            state["asked"] = PluginState.Runs; run(2);
+            Eq("trusted:ok|asked:ok", string.Join("|", log), "answered late: its settings are not lost");
+        });
+        Test("Waiting_EndsWhenTheScriptWillNeverRun", () =>
+        {
+            foreach (var c in new[] { new { S = PluginState.None, After = 12f, Too = 5f }, new { S = PluginState.Asking, After = 610f, Too = 590f }, new { S = PluginState.Gone, After = 1f, Too = 0f } })
+            {
+                string got = null; var w = new WaitingPlugins<string>();
+                w.Add("p", 0f, () => c.S, why => got = why ?? "ok");
+                for (float t = 0f; t < c.Too; t += 0.5f) w.Tick(t);
+                Eq(null, got, c.S + ": still waiting at " + c.Too + " s");
+                for (float t = c.Too; t < c.After; t += 0.5f) w.Tick(t);
+                Eq(true, got != null && got != "ok" && w.Count == 0, c.S + ": given up with a reason: " + got);
+            }
+        });
+        Test("Waiting_ADenyEndsIt_ALateCompileDoesNot", () =>
+        {
+            var s = PluginState.Asking; string got = null; var w = new WaitingPlugins<string>();
+            w.Add("p", 0f, () => s, why => got = why ?? "ok");
+            for (float t = 0f; t < 60f; t += 0.5f) w.Tick(t);
+            s = PluginState.None; // answered: VaM starts the scripts (or, denied, never)
+            for (float t = 60f; t < 65f; t += 0.5f) w.Tick(t);
+            Eq(null, got, "the ten seconds count from the answer");
+            for (float t = 65f; t < 75f; t += 0.5f) w.Tick(t);
+            Eq(true, got != null && got != "ok", "denied: " + got);
+        });
+        Test("Waiting_KeepsTheOrder_AndStopsAtASceneLoad", () =>
+        {
+            var log = new List<string>(); var w = new WaitingPlugins<string>(); var s = PluginState.Asking;
+            w.Add("p", 0f, () => s, null); // the hub added it: later settings wait behind this
+            Eq(true, w.Has("p"), "known as starting");
+            w.Add("p", 0f, () => s, why => log.Add("A=1"));
+            s = PluginState.Runs; for (int i = 0; i < 5; i++) w.Tick(1f);
+            w.Add("p", 1f, () => s, why => log.Add("A=2"));
+            for (int i = 0; i < 40; i++) w.Tick(1f);
+            Eq("A=1|A=2", string.Join("|", log), "the newer value last");
+            w.Add("p", 2f, () => s, why => log.Add("other scene"));
+            w.Clear(); for (int i = 0; i < 40; i++) w.Tick(3f);
+            Eq(2, log.Count, "nothing is applied into another scene"); Eq(false, w.Has("p"), "forgotten");
+        });
+        Test("Studio_AnOldCommandFileIsNotApplied", () =>
+        {
+            var now = new DateTime(2026, 12, 24, 12, 0, 0, DateTimeKind.Utc);
+            Eq(true, StudioRules.Fresh(now.AddSeconds(-2), now), "just written");
+            Eq(true, StudioRules.Fresh(now.AddSeconds(-299), now), "VaM was busy for a while");
+            Eq(false, StudioRules.Fresh(now.AddSeconds(-301), now), "left over");
+            Eq(false, StudioRules.Fresh(now.AddDays(-1), now), "yesterday's");
+        });
         Test("Studio_SaveOnlyBelowSavesScene", () =>
         {
             Eq("Saves\\scene\\Mine\\a.json", StudioRules.SavePath("Saves/scene/Mine/a.json"), "a scene file below Saves\\scene");

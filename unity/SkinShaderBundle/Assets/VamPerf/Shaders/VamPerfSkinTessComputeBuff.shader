@@ -1,4 +1,4 @@
-// cginc revision (Unity 2018.1 recompiles only when this file changes): v0.8: honour _AlphaAdjust -1 (Embody head hiding)
+// cginc revision (Unity 2018.1 recompiles only when this file changes): per-vertex lights on the tessellated zones; second directional light shadowed, clothing maps with their own tiling, translucency block switch; v0.8: honour _AlphaAdjust -1 (Embody head hiding)
 // VamPerf skin shader v2: the tessellated twin of VamPerfSkinComputeBuff.shader, replaces VaM's
 // Custom/Subsurface/GlossNMTessMappedFixedComputeBuff (female torso/shoulders/hips/legs/nipples in Scene A). Same matched
 // lighting, shadow filter and fragment programs (VamPerfSkin.cginc); tessellation like VaM's (VamPerfSkinTess.cginc).

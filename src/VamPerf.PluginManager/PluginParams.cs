@@ -6,6 +6,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using SimpleJSON;
 using UnityEngine;
+using VamPerf.Shared;
 
 namespace VamPerf.PluginManager
 {
@@ -214,51 +215,77 @@ namespace VamPerf.PluginManager
         }
 
         // ---- the launch profile's settings / actions ----
+        private static bool HasSettings(JSONNode entry) { return entry["settings"] is JSONClass || entry["class_settings"] is JSONClass || entry["actions"] is JSONArray; }
+
+        private static Dictionary<string, string> Strings(JSONNode n)
+        {
+            var d = new Dictionary<string, string>();
+            if (n is JSONClass) foreach (KeyValuePair<string, JSONNode> kv in (JSONClass)n) d[kv.Key] = kv.Value.Value;
+            return d;
+        }
+
+        // each plugin of the kit gets its settings / actions once its scripts run: VaM may still be asking the user about its package
         private void QueueSettings(string kit, string kitFile, MVRPluginManager[] managers, JSONNode entry = null)
         {
             if (entry == null && !_kitSettings.TryGetValue(kit, out entry)) return;
-            if (managers == null || managers.Length == 0 || !(entry["settings"] is JSONClass || entry["actions"] is JSONArray)) return;
+            if (managers == null || managers.Length == 0 || !HasSettings(entry)) return;
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try { foreach (var p in KitFiles.Plugins(File.ReadAllText(kitFile))) { var r = PluginRef.Parse(p.Value); if (r != null) keys.Add(r.Key); } }
             catch (Exception e) { Logger.LogWarning("PluginManager: settings of kit " + kit + " not applied: " + e.Message); return; }
-            StartCoroutine(ApplySettings(kit, keys, managers, entry));
+            Dictionary<string, Dictionary<string, string>> byClass = null;
+            if (entry["class_settings"] is JSONClass)
+            {
+                byClass = new Dictionary<string, Dictionary<string, string>>();
+                foreach (KeyValuePair<string, JSONNode> kv in (JSONClass)entry["class_settings"]) byClass[kv.Key] = Strings(kv.Value);
+            }
+            var settings = new KitSettings(Strings(entry["settings"]), byClass);
+            var mine = new List<KeyValuePair<MVRPluginManager, MVRPlugin>>();
+            foreach (var pm in managers)
+            {
+                var plugins = AtomScripts.Plugins(pm);
+                if (plugins == null) continue;
+                foreach (var p in plugins)
+                {
+                    var r = p != null && p.pluginURLJSON != null ? PluginRef.Parse(p.pluginURLJSON.val) : null;
+                    if (r != null && keys.Contains(r.Key)) mine.Add(new KeyValuePair<MVRPluginManager, MVRPlugin>(pm, p));
+                }
+            }
+            if (mine.Count == 0) { Logger.LogWarning("PluginManager: settings of kit " + kit + " not applied: none of its plugins is there"); return; }
+            int open = mine.Count, scripts = 0, calls = 0; var never = new List<string>();
+            foreach (var kv in mine)
+            {
+                var p = kv.Value;
+                Wait(kv.Key, p, why =>
+                {
+                    if (why != null) never.Add(p.pluginURLJSON.val + " (" + why + ")");
+                    else
+                    {
+                        var running = new List<MVRScript>(); foreach (var c in p.scriptControllers) if (c != null && c.script != null) running.Add(c.script);
+                        scripts += running.Count;
+                        foreach (var s in running) settings.Apply(s.GetType().FullName, (name, value) => SetParam(s, name, value));
+                        foreach (JSONNode a in entry["actions"].AsArray)
+                            foreach (var s in running)
+                                if (s != null && s.GetActionNames().Contains(a.Value)) { try { s.CallAction(a.Value); calls++; } catch (Exception e) { Logger.LogWarning("PluginManager: action " + a.Value + ": " + e.Message); } }
+                    }
+                    if (--open > 0) return;
+                    Logger.LogInfo("PluginManager: kit " + kit + ": " + settings.Set + " setting(s) set, " + calls + " action(s) run on " + scripts + " script(s)" + (settings.Missing.Count > 0 ? "; not found / not valid: " + string.Join(", ", settings.Missing.ToArray()) : "") + (never.Count > 0 ? "; not started: " + string.Join(", ", never.ToArray()) : ""));
+                });
+            }
         }
 
-        private IEnumerator ApplySettings(string kit, HashSet<string> keys, MVRPluginManager[] managers, JSONNode entry)
+        // ---- plugins whose scripts do not run yet ----
+        private readonly WaitingPlugins<MVRPlugin> _waiting = new WaitingPlugins<MVRPlugin>();
+        private static readonly System.Reflection.FieldInfo RequestsField = HarmonyLib.AccessTools.Field(typeof(MVRPlugin), "requestedPackages"); // packages VaM still asks the user about
+
+        private void Wait(MVRPluginManager pm, MVRPlugin p, Action<string> work) { _waiting.Add(p, Time.realtimeSinceStartup, () => StateOf(pm, p), work); }
+
+        private static PluginState StateOf(MVRPluginManager pm, MVRPlugin p)
         {
-            var scripts = new List<MVRScript>();
-            float until = Time.realtimeSinceStartup + 10f;
-            while (Time.realtimeSinceStartup < until)
-            {
-                scripts.Clear();
-                foreach (var pm in managers)
-                {
-                    var plugins = pm != null && _pluginsField != null ? _pluginsField.GetValue(pm) as List<MVRPlugin> : null;
-                    if (plugins == null) continue;
-                    foreach (var p in plugins)
-                    {
-                        var r = p != null && p.pluginURLJSON != null ? PluginRef.Parse(p.pluginURLJSON.val) : null;
-                        if (r == null || !keys.Contains(r.Key) || p.scriptControllers == null) continue;
-                        foreach (var c in p.scriptControllers) if (c != null && c.script != null) scripts.Add(c.script);
-                    }
-                }
-                if (scripts.Count > 0) break;
-                yield return new WaitForSeconds(0.5f);
-            }
-            for (int i = 0; i < 10; i++) yield return null; // let the scripts finish their own start
-            int set = 0, calls = 0; var missing = new List<string>();
-            var settings = entry["settings"] as JSONClass;
-            if (settings != null)
-                foreach (KeyValuePair<string, JSONNode> kv in settings)
-                {
-                    bool any = false;
-                    foreach (var s in scripts) if (s != null && SetParam(s, kv.Key, kv.Value.Value)) any = true;
-                    if (any) set++; else missing.Add(kv.Key);
-                }
-            foreach (JSONNode a in entry["actions"].AsArray)
-                foreach (var s in scripts)
-                    if (s != null && s.GetActionNames().Contains(a.Value)) { try { s.CallAction(a.Value); calls++; } catch (Exception e) { Logger.LogWarning("PluginManager: action " + a.Value + ": " + e.Message); } }
-            Logger.LogInfo("PluginManager: kit " + kit + ": " + set + " setting(s) set, " + calls + " action(s) run on " + scripts.Count + " script(s)" + (missing.Count > 0 ? "; not found / not valid: " + string.Join(", ", missing.ToArray()) : ""));
+            var plugins = AtomScripts.Plugins(pm);
+            if (plugins == null || !plugins.Contains(p)) return PluginState.Gone;
+            if (p.scriptControllers != null) foreach (var c in p.scriptControllers) if (c != null && c.script != null) return PluginState.Runs;
+            var asked = RequestsField != null ? RequestsField.GetValue(p) as HashSet<MVR.FileManagement.VarPackage> : null;
+            return asked != null && asked.Count > 0 ? PluginState.Asking : PluginState.None;
         }
 
         private static bool SetParam(JSONStorable s, string name, string value)

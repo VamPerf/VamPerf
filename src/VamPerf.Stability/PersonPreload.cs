@@ -178,7 +178,7 @@ namespace VamPerf.Stability
 
         private void Fail(string why)
         {
-            if (!_done) StabilityPlugin.Log.LogWarning("person preload: " + why + ": the part is off for this session");
+            if (!_done) { StabilityPlugin.Log.LogWarning("person preload: " + why + ": the part is off for this session"); StabilityPlugin.Report("PreloadPersons", VamPerf.Shared.ModuleStatus.Failed, "Off for this session: " + why); }
             _done = true;
         }
 

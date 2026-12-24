@@ -25,10 +25,10 @@ foreach ($f in Get-ChildItem $root -Recurse -Filter *.cs | Where-Object FullName
         if ($acc -match 'AcceptableValueRange<(\w+)>\(\s*([^,]+),\s*([^)]+)\)') { $vals = ($Matches[2].Trim() -replace 'f$', '') + ' to ' + ($Matches[3].Trim() -replace 'f$', '') + $(if ($Matches[1] -eq 'int') { ' (whole)' } else { '' }) }
         elseif ($acc -match 'AcceptableValueList<\w+>\((.*)\)')
         {
+            $items = $Matches[1].Trim()   # first: the -notmatch below overwrites $Matches (a built module got "obj" here)
             # names in the list may be constants (Off, SkinPresets.Names = { Stock, ... }): looked up in the module's own files
             $all = $modText[$f.Directory.FullName]
             if (-not $all) { $all = (Get-ChildItem $f.Directory.FullName -Recurse -Filter *.cs | Where-Object FullName -notmatch '\\(bin|obj)\\' | ForEach-Object { Get-Content $_.FullName -Raw }) -join ' '; $modText[$f.Directory.FullName] = $all }
-            $items = $Matches[1].Trim()
             if ($items -match '^[\w\.]+$' -and $items -notmatch '^"') { $arr = [regex]::Match($all, '\b' + ($items -split '\.')[-1] + '\s*=\s*(?:new\s*\w*\[\]\s*)?\{([^}]*)\}'); if ($arr.Success) { $items = $arr.Groups[1].Value } }
             $vals = (($items -split ',') | ForEach-Object {
                 $x = $_.Trim()

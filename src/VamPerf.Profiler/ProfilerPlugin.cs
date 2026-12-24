@@ -12,7 +12,7 @@ namespace VamPerf.Profiler
     /// Measures VaM without changing it: frame-time percentiles, GC activity, Mono heap,
     /// and how long load methods take. Writes a CSV per session to BepInEx\VamPerf\.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf Profiler", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf Profiler", "1.0.0")]
     public class ProfilerPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.profiler";
@@ -33,9 +33,9 @@ namespace VamPerf.Profiler
         private void Awake()
         {
             Instance = this;
-            _enabled = Config.Bind("General", "Enabled", true, "Turn the profiler on/off.");
+            _enabled = Config.Bind("General", "Enabled", false, "Turn the profiler on/off (a measuring tool, off by default; the test scripts switch it on for their runs).");
             _interval = Config.Bind("General", "ReportIntervalSeconds", 10f, "How often to write a row (seconds).");
-            _timeLoads = Config.Bind("General", "TimeLoadMethods", true, "Time scene/package load methods with Harmony.");
+            _timeLoads = Config.Bind("General", "TimeLoadMethods", false, "Time scene/package load methods with Harmony (loads_*.csv). Everything that counts seconds after a scene load needs it.");
 
             if (!_enabled.Value) { Logger.LogInfo("VamPerf Profiler disabled in config."); return; }
 
@@ -330,7 +330,7 @@ namespace VamPerf.Profiler
             return _frameMs[idx];
         }
 
-        private void OnApplicationQuit() { FrameCap.End(); try { TextureTimes.Report("until exit"); } catch { } }
+        private void OnApplicationQuit() { FrameCap.End(); try { FramePhases.End(); } catch { } try { TextureTimes.Report("until exit"); } catch { } }
 
         private void OnDestroy()
         {

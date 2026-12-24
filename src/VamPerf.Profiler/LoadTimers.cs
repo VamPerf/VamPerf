@@ -40,8 +40,9 @@ namespace VamPerf.Profiler
         {
             _log = log;
             var file = Path.Combine(ProfilerPlugin.OutDir, "loads_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".csv");
-            _csv = new StreamWriter(file) { AutoFlush = true };
+            _csv = new StreamWriter(file);
             _csv.WriteLine("time,method,ms,is_coroutine");
+            Write("Profiler start", 0, false); // to the ms: "start -> ready" of the tables (the file names hold whole seconds)
 
             var prefix = new HarmonyMethod(typeof(LoadTimers).GetMethod(nameof(Prefix), BindingFlags.Static | BindingFlags.NonPublic));
             var postfix = new HarmonyMethod(typeof(LoadTimers).GetMethod(nameof(Postfix), BindingFlags.Static | BindingFlags.NonPublic));
@@ -137,6 +138,7 @@ namespace VamPerf.Profiler
         {
             _csv?.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
                 "{0:HH:mm:ss.fff},{1},{2:F1},{3}", DateTime.Now, name.Replace(',', ';'), ms, co));
+            if (!name.StartsWith("FileManager.RegisterPackage")) _csv?.Flush(); // not once per package (2193) inside the timed refresh: its own row follows and flushes them
             if (ms > 50) _log?.LogInfo(string.Format("[LoadTimers] {0}: {1:F0} ms{2}", name, ms, co ? " (first step)" : ""));
         }
 

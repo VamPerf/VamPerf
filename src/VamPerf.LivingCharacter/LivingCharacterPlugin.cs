@@ -6,6 +6,7 @@ using HarmonyLib;
 using SimpleJSON;
 using UnityEngine;
 using VamPerf.PackageIndex;
+using VamPerf.Shared;
 
 namespace VamPerf.LivingCharacter
 {
@@ -18,7 +19,7 @@ namespace VamPerf.LivingCharacter
     /// plugin for the same job (class or plugin name contains one of the [StandDown] words) is left to that plugin.
     /// Off by default.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf LivingCharacter", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf LivingCharacter", "1.0.0")]
     public class LivingCharacterPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.livingcharacter";
@@ -127,7 +128,7 @@ namespace VamPerf.LivingCharacter
             bool head = _headPart.Value;
             _params.HeadShare = head ? _headShare.Value : 0.0;
             _params.HeadMicroYawDeg = head ? d.HeadMicroYawDeg : 0.0; _params.HeadMicroPitchDeg = head ? d.HeadMicroPitchDeg : 0.0; _params.HeadMicroRollDeg = head ? d.HeadMicroRollDeg : 0.0;
-            _params.BlinkMeanInterval = 60.0 / Math.Max(1.0, _blinksPerMinute.Value);
+            _params.SetBlinksPerMinute(_blinksPerMinute.Value);
             _params.BreathsPerMinRest = _breathsPerMinute.Value;
         }
 
@@ -227,9 +228,9 @@ namespace VamPerf.LivingCharacter
                 foreach (var q in _persons) if (q.Atom == atom) { p = q; break; }
                 if (p == null) { p = new PersonLife(atom, _params); _persons.Add(p); }
                 bool eye = false, blink = false, breath = false, head = false;
-                foreach (var s in atom.GetComponentsInChildren<MVRScript>())
+                foreach (var s in AtomScripts.Of(atom)) // VaM's plugin manager, not the Person's whole hierarchy every second
                 {
-                    if (s == null || !s.enabled) continue;
+                    if (s == null || !s.isActiveAndEnabled) continue;
                     string name = s.GetType().Name + " " + (s.storeId ?? "");
                     eye |= Has(name, _eyeWords.Value); blink |= Has(name, _blinkWords.Value); breath |= Has(name, _breathWords.Value); head |= Has(name, _headWords.Value);
                 }
@@ -313,7 +314,6 @@ namespace VamPerf.LivingCharacter
                     p.ApplyHead(_headPart.Value, _headMotion.Value, _headTestYaw, _headTestPitch, rawAxis, rawDeg);
                     if (_logEvery.Value > 0f) p.TraceHead();
                 }
-                PublishBreath();
                 SaveCheck();
                 if (_logEvery.Value > 0f && Time.realtimeSinceStartup >= _nextLog)
                 {
@@ -331,20 +331,7 @@ namespace VamPerf.LivingCharacter
             }
         }
 
-        // the breath of every driven Person for other modules (atom uid -> chest expansion 0..1), 10 times per second
-        private float _nextBreathOut;
-        private void PublishBreath()
-        {
-            if (Time.realtimeSinceStartup < _nextBreathOut) return;
-            _nextBreathOut = Time.realtimeSinceStartup + 0.1f;
-            Dictionary<string, float> d = null;
-            if (_breath.Value)
-                foreach (var p in _persons)
-                    if (p.Alive && !p.BreathOther && p.Atom.uid != null) (d ?? (d = new Dictionary<string, float>()))[p.Atom.uid] = (float)p.Last.Chest;
-            AppDomain.CurrentDomain.SetData("VamPerf.Life.Breath", d);
-        }
-
-        private void ReleaseAll() { AppDomain.CurrentDomain.SetData("VamPerf.Life.Breath", null); foreach (var p in _persons) { if (p.Alive) p.Release(); } }
+        private void ReleaseAll() { foreach (var p in _persons) { if (p.Alive) p.Release(); } }
 
         private void OnDestroy()
         {

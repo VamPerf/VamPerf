@@ -60,7 +60,7 @@ namespace VamPerf.Profiler
         private static int[] _calls = new int[0];
         private static long[] _bytes = new long[0], _bytesSum = new long[0]; // Alloc: heap growth per script this frame / over the window
         private static readonly List<int> Touched = new List<int>();
-        private sealed class Frame { public double UpdateMs, FrameMs; public int Steps; public int[] Id; public float[] Ms; public int[] Calls; public int DrawMesh, DrawMeshShadow, CamRenders; public float GpuMs, SubmitMs; }
+        private sealed class Frame { public double UpdateMs, FrameMs; public int Steps; public int[] Id; public float[] Ms; public int[] Calls; public int DrawMesh, DrawMeshShadow, CamRenders; public bool GpuRead; public float GpuMs, SceneGpuMs, SubmitMs; }
         private static readonly List<Frame> Frames = new List<Frame>(4096);
 
         // ---- render counters ----
@@ -246,7 +246,7 @@ namespace VamPerf.Profiler
                 var c = Valve.VR.OpenVR.Compositor;
                 if (c == null) return;
                 var t = new Valve.VR.Compositor_FrameTiming { m_nSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(Valve.VR.Compositor_FrameTiming)) };
-                if (c.GetFrameTiming(ref t, 0)) { f.GpuMs = t.m_flTotalRenderGpuMs; f.SubmitMs = t.m_flSubmitFrameMs; }
+                if (c.GetFrameTiming(ref t, 0) && t.m_flTotalRenderGpuMs > 0f) { f.GpuRead = true; f.GpuMs = t.m_flTotalRenderGpuMs; f.SceneGpuMs = t.m_flPreSubmitGpuMs; f.SubmitMs = t.m_flSubmitFrameMs; }
             }
             catch { }
         }
@@ -334,9 +334,14 @@ namespace VamPerf.Profiler
                 w.WriteLine(string.Format(inv, "drawmesh_casting_shadows_per_frame,{0:F1}", Avg(f => f.DrawMeshShadow)));
                 string[] sn = { "visible_renderers", "visible_materials", "visible_shadow_casters", "lights_enabled", "lights_with_shadows", "point_lights_with_shadows" };
                 for (int k = 0; k < sn.Length; k++) { double s = 0; foreach (var x in SceneSamples) s += x[k]; w.WriteLine(string.Format(inv, "{0},{1:F1}", sn[k], SceneSamples.Count == 0 ? 0 : s / SceneSamples.Count)); }
-                w.WriteLine(string.Format(inv, "openvr_app_gpu_ms_mean,{0:F2}", Avg(f => f.GpuMs)));
-                w.WriteLine(string.Format(inv, "openvr_app_gpu_ms_p95,{0:F2}", P95(Frames.ConvertAll(f => (double)f.GpuMs))));
-                w.WriteLine(string.Format(inv, "openvr_submit_ms_mean,{0:F2}", Avg(f => f.SubmitMs)));
+                // app = SteamVR's total up to the end of the compositor's work (the name and meaning of all older results); scene = VaM's own part; frames without a reading left out (no reading at all, e.g. desktop: 0)
+                var gpu = Frames.FindAll(f => f.GpuRead);
+                w.WriteLine(string.Format(inv, "openvr_app_gpu_ms_mean,{0:F2}", Avg(f => f.GpuMs, gpu)));
+                w.WriteLine(string.Format(inv, "openvr_app_gpu_ms_p95,{0:F2}", P95(gpu.ConvertAll(f => (double)f.GpuMs))));
+                w.WriteLine(string.Format(inv, "openvr_scene_gpu_ms_mean,{0:F2}", Avg(f => f.SceneGpuMs, gpu)));
+                w.WriteLine(string.Format(inv, "openvr_scene_gpu_ms_p95,{0:F2}", P95(gpu.ConvertAll(f => (double)f.SceneGpuMs))));
+                w.WriteLine(string.Format(inv, "openvr_gpu_readings,{0}", gpu.Count));
+                w.WriteLine(string.Format(inv, "openvr_submit_ms_mean,{0:F2}", Avg(f => f.SubmitMs, gpu)));
                 w.WriteLine(string.Format(inv, "frames,{0}", n));
             }
             using (var w = new StreamWriter(Path.Combine(ProfilerPlugin.OutDir, "render_materials_" + stamp + ".csv")))
@@ -355,7 +360,7 @@ namespace VamPerf.Profiler
             FramePhases.Log("FrameDetail written (" + n + " frames)");
         }
 
-        private static double Avg(Func<Frame, double> sel) { double s = 0; foreach (var f in Frames) s += sel(f); return Frames.Count == 0 ? 0 : s / Frames.Count; }
+        private static double Avg(Func<Frame, double> sel, List<Frame> of = null) { if (of == null) of = Frames; double s = 0; foreach (var f in of) s += sel(f); return of.Count == 0 ? 0 : s / of.Count; }
         private static double P95(List<double> v) { v.Sort(); return v.Count == 0 ? 0 : v[Math.Min(v.Count - 1, (int)Math.Ceiling(0.95 * v.Count) - 1)]; }
     }
 }

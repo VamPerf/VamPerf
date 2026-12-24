@@ -22,11 +22,15 @@ Licence text below.
 - The idea of sharpening only around the lens centre: VR_CAS by Holger Frydrych.
 - The dither from Valve's talk "Advanced VR Rendering" (Alex Vlachos, GDC 2015).
 
-## Needed to build or run, not in this repository
+## In the ready-made download, not in this repository
 
-**DLSS** (optional): NVIDIA DLSS technology. VamPerf uses the NVIDIA DLSS SDK under the NVIDIA RTX SDKs licence. NVIDIA, NVIDIA RTX,
+**DLSS** (`files/nvngx_dlss.dll`, unchanged; `VamPerfDlss.dll` is VamPerf's own link to it): NVIDIA DLSS technology. VamPerf uses the NVIDIA DLSS SDK under the NVIDIA RTX SDKs licence. NVIDIA, NVIDIA RTX,
 GeForce RTX and DLSS are trademarks and/or registered trademarks of NVIDIA Corporation in the U.S. and other countries. VamPerf is
-not sponsored or endorsed by NVIDIA. This software contains source code provided by NVIDIA Corporation.
+not sponsored or endorsed by NVIDIA. This software contains source code provided by NVIDIA Corporation. These files are not under the
+MIT licence: `nvngx_dlss.dll` may only be used as a part of VamPerf, under NVIDIA's licence terms (`licenses/DLSS-LICENSE.txt` in the
+download). It may not be changed, taken apart, or passed on by itself.
+
+## Needed to build or run, not in this repository
 
 **BepInEx 5** (LGPL-2.1) with **HarmonyX** (MIT) loads VamPerf into VaM. **Microsoft.NETFramework.ReferenceAssemblies** (MIT) is used
 while building. **BepInEx Configuration Manager** (LGPL-3.0) is an optional settings window.

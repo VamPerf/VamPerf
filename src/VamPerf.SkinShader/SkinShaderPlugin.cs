@@ -14,7 +14,7 @@ namespace VamPerf.SkinShader
     /// shaders. The swap is in place on VaM's own per-Person material copies (all of VaM's textures and slider values
     /// stay; our settings are global shader values). Restore puts VaM's shader back exactly. Runtime only; off by default.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf SkinShader", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SkinShader", "1.0.0")]
     public class SkinShaderPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.skinshader";
@@ -47,7 +47,7 @@ namespace VamPerf.SkinShader
             return null;
         }
 
-        private sealed class Snap { public Shader Shader, Ours; public string Keywords; public string Where; public DAZSkinV2 Skin; public int Index; public Atom Atom; public bool Smoothed; }
+        private sealed class Snap { public Shader Shader, Ours; public string Keywords; public string Where; public DAZSkinV2 Skin; public int Index; public Atom Atom; public bool Smoothed; public float Eye; }
         // a zone shows ours: its own target, or (a plain zone smoothed close up, v0.6) the tessellated twin
         // (the twin counts as ours on a plain zone also when it is not smoothed right now: VaM may have hidden the
         // zone while it was smoothed and put the twin back from its hide entry after the factor dropped)
@@ -555,8 +555,13 @@ namespace VamPerf.SkinShader
                 if (skin != null && !leftToIt) Consider(p.Key, skin, now);
                 if (skin == null || !(leftToIt || _decided.Contains(skin.GetInstanceID()) || WaitedOut(skin.GetInstanceID(), now))) ready = false;
             }
+            MarkEyes();
             SetSkinReady(ready);
         }
+
+        // no skin effects on the eyes: a flag on VaM's runtime copies. Unity may drop a value the shader does not declare at a shader change, so it is
+        // written again after ours (A/B, quality) and once a second (VaM's own hide + show)
+        private void MarkEyes() { foreach (var kv in _swapped) if (kv.Value.Eye > 0f && kv.Key != null) kv.Key.SetFloat(EyeId, kv.Value.Eye); }
 
         // a skin still undecided this long after the load (not GPU-skinned, no GPU materials) does not hold SmartLoading's
         // loading screen: the decision itself still waits its 20 s
@@ -734,9 +739,8 @@ namespace VamPerf.SkinShader
                 bool hidden = hideDicts[k] != null;
                 _vamShaderOf[m] = vamShaders[k];
                 _swapped[m] = new Snap { Shader = vamShaders[k], Ours = targets[k], Keywords = string.Join(" ", m.shaderKeywords),
-                    Where = atom.uid + "/" + names[i], Skin = skin, Index = i, Atom = atom };
+                    Where = atom.uid + "/" + names[i], Skin = skin, Index = i, Atom = atom, Eye = !IsEye(names[i]) ? 0f : names[i] == "Irises" ? 2f : 1f };
                 if (targets[k] == _tessShader) { nTess++; LogTess(atom.uid + "/" + names[i], m); }
-                if (IsEye(names[i])) m.SetFloat(EyeId, names[i] == "Irises" ? 2f : 1f); // runtime copy only: no skin effects on the eyes
                 if (hidden) { hideDicts[k][m] = targets[k]; nHidden++; continue; } // VaM puts ours on when the zone is shown again
                 int q = m.renderQueue;
                 m.shader = _showStock || _lowQuality ? vamShaders[k] : targets[k]; // A/B showing stock, or shader quality below High: VaM's
@@ -908,6 +912,7 @@ namespace VamPerf.SkinShader
                 { bad++; Logger.LogError("SkinShader: A/B mismatch on " + s.Where + ": shader " + m.shader.name + " queue " + m.renderQueue); }
             }
             foreach (var skin in skins) if (skin != null) skin.FlushBuffers();
+            MarkEyes();
             if (log || bad > 0) Logger.LogInfo("SkinShader: A/B " + (stock ? "VaM's shader" : "ours") + " on " + n + " zones" + (stock ? ", " + bad + " mismatches with VaM's snapshot" : "") + (left > 0 ? ", " + left + " hidden by VaM (their hide entries follow)" : ""));
         }
 

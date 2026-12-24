@@ -7,7 +7,7 @@ namespace VamPerf.PackageIndex
     /// Per-Person work that walks every installed package (clothing/hair lists, morph import, FileExists) is computed
     /// once per package-index change and reused. Data only, never shared GameObjects. Off by default until verified.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf PackageIndex", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf PackageIndex", "1.0.0")]
     public class PackageIndexPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.packageindex";

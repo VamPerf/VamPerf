@@ -17,7 +17,7 @@ namespace VamPerf.Dlss
     /// DLSS, DLAA and NVIDIA are trademarks of NVIDIA Corporation; VamPerf is not endorsed by NVIDIA.
     /// Desktop only for now; VR (per-eye subrects of the eye texture) comes after the desktop checks.
     /// </summary>
-    [BepInPlugin(Guid, "VamPerf DLSS", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf DLSS", "1.0.0")]
     public class DlssPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.dlss";
@@ -38,7 +38,7 @@ namespace VamPerf.Dlss
         private bool _wasLoading = true, _broken, _standin, _native, _nativeStarted, _reported;
         private string _dataDir; private int _ngxLog;
         private readonly List<KeyValuePair<float, string>> _plainSteps = new List<KeyValuePair<float, string>>(); private int _plainNext;
-        private readonly List<KeyValuePair<float, string>> _testSteps = new List<KeyValuePair<float, string>>(); private int _testNext;
+        private readonly List<KeyValuePair<float, string>> _testSteps = new List<KeyValuePair<float, string>>(); private int _testNext, _logN;
         private readonly List<KeyValuePair<float, string>> _modelSteps = new List<KeyValuePair<float, string>>(); private int _modelNext;
         private ConfigEntry<string> _model; private string _modelNow;
         private float _mvX0 = -1f, _mvY0 = -1f, _jx0 = 1f, _jy0 = 1f;
@@ -137,8 +137,8 @@ namespace VamPerf.Dlss
                     int st = Native.VpState();
                     if (st < 0) { Stop(Native.Describe(st)); return; }
                     if (st >= 1 && !_reported) { _reported = true; Logger.LogInfo("DLSS: NVIDIA NGX ready, DLSS available"); }
-                    if (Time.unscaledTime - _logAt >= 5f && _up != null && _up.Scale > 0f)
-                    { _logAt = Time.unscaledTime; float gms = Native.VpGpuMs(); Logger.LogInfo("DLSS: " + Native.Describe(st) + ", " + _up.ModeName + " / " + _up.ModelName + ", DLSS GPU " + (gms < 0f ? "-" : gms.ToString("0.000", CultureInfo.InvariantCulture)) + " ms per frame, " + Native.VpEvaluated() + " frames evaluated" + (_up.Waiting != null ? ", waiting: " + _up.Waiting : "") + ", resets " + _up.Resets + ", shown out / plain " + _up.BlitOut + " / " + _up.BlitLow + ", through RealismStack's pass " + _up.BlitPost + " (" + _up.LastPost + ")" + ", jitter in projection " + _up.JitterSeen.ToString("0.0000", CultureInfo.InvariantCulture) + " px"); _up.Resets = 0; _up.BlitOut = _up.BlitLow = _up.BlitPost = 0; }
+                    if (Time.unscaledTime - _logAt >= (_testSteps.Count > 0 || _logN < 6 ? 5f : 300f) && _up != null && _up.Scale > 0f)   // every 5 s only at first: a long session must not flood the log
+                    { _logAt = Time.unscaledTime; _logN++; float gms = Native.VpGpuMs(); Logger.LogInfo("DLSS: " + Native.Describe(st) + ", " + _up.ModeName + " / " + _up.ModelName + ", DLSS GPU " + (gms < 0f ? "-" : gms.ToString("0.000", CultureInfo.InvariantCulture)) + " ms per frame, " + Native.VpEvaluated() + " frames evaluated" + (_up.Waiting != null ? ", waiting: " + _up.Waiting : "") + ", resets " + _up.Resets + ", shown out / plain " + _up.BlitOut + " / " + _up.BlitLow + ", through RealismStack's pass " + _up.BlitPost + " (" + _up.LastPost + ")" + ", jitter in projection " + _up.JitterSeen.ToString("0.0000", CultureInfo.InvariantCulture) + " px"); _up.Resets = 0; _up.BlitOut = _up.BlitLow = _up.BlitPost = 0; }
                 }
                 if (_up != null && _up.Scale > 0f && _up.Waiting != null && !loading && _loadedAt >= 0f && Time.unscaledTime - _loadedAt > 5f) { if (_waitSince < 0f) _waitSince = Time.unscaledTime; else if (Time.unscaledTime - _waitSince > 5f) { Stop("waited 5 s for " + _up.Waiting); return; } }
                 else _waitSince = -1f;
@@ -273,7 +273,7 @@ namespace VamPerf.Dlss
         private RenderTexture _low, _out;
         public RenderTexture Low { get { return _low; } }
         private bool _active, _queued;
-        private int _phase, _lastReset = int.MinValue;
+        private int _phase, _lastReset = int.MinValue, _lastEval = -1;
         private float _jx, _jy, _pjx, _pjy, _ppjx, _ppjy;   // test jlag: the previous frame's jitter
         private Texture2D _probeTex; private float[] _probeRow, _probeCol;
 
@@ -377,7 +377,7 @@ namespace VamPerf.Dlss
                 RenderW = _low.width, RenderH = _low.height, OutW = _out.width, OutH = _out.height,
                 // negated: OnPreCull's projection moves the picture by -jitter (measured) and DLSS wants that movement; so older jx / jy test values now mean the opposite
                 JitterX = -JitX * (JLag ? _pjx : _jx), JitterY = -JitY * (JLag ? _pjy : _jy), MvScaleX = MvX * _low.width, MvScaleY = MvY * _low.height,
-                Reset = rv != _lastReset ? 1 : 0, Quality = Quality, Preset = Preset,
+                Reset = DlssModels.NeedsReset(rv, _lastReset, _frame, _lastEval) ? 1 : 0, Quality = Quality, Preset = Preset,
                 Flags = Native.FlagHdr | Native.FlagMvLowRes | Native.FlagDepthInverted | Native.FlagAutoExposure,
             };
             _lastReset = rv; if (f.Reset != 0) Resets++;
@@ -387,7 +387,7 @@ namespace VamPerf.Dlss
             var at = new IntPtr(_ring.ToInt64() + _slot * FrameSize);
             Marshal.StructureToPtr(f, at, false);
             if (SkipEval) { } else if (Late) _lateAt = at; else _cb.IssuePluginEventAndData(Native.VpEventFunc(), Native.EvEvaluate, at);
-            Waiting = null; _queued = true;
+            Waiting = null; _queued = true; _lastEval = _frame;
         }
 
         // The camera's image effects (OnRenderImage: VaM's GLCamera, RealismStack, FXAA) run AFTER OnPostRender and write to the camera's

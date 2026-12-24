@@ -19,6 +19,7 @@ namespace VamPerf.Profiler
         public static bool Torso;                   // also the torso in profile per Person (breathing look checks)
         public static string[] Views = new string[0]; // hub clips: only these views ("overall", "face", "body_Person" ...); empty = all
         public static int W = 1920, H = 1080;
+        internal static int ShotFrame = -10; // the last frame a shot was taken in (FramePhases marks it)
         private static bool Wanted(string fileName)
         {
             if (Views.Length == 0) return true;
@@ -48,12 +49,15 @@ namespace VamPerf.Profiler
         {
             float until = Time.realtimeSinceStartup + seconds;
             while (Time.realtimeSinceStartup < until) yield return null;
+            // a shot planned for after the measuring window stays after it when a scene overlay moves the window
+            if (seconds >= FramePhases.StartAfter + FramePhases.Length) while (FramePhases.Pending) yield return null;
             yield return new WaitForEndOfFrame();
             CaptureAll(DateTime.Now.ToString("yyyyMMdd_HHmmss"));
         }
 
         public static void CaptureAll(string tag)
         {
+            ShotFrame = Time.frameCount;
             var eye = EyeCamera();
             if (eye == null) { Log.LogWarning("no eye camera"); return; }
             if (UnityEngine.XR.XRSettings.enabled)
@@ -172,6 +176,7 @@ namespace VamPerf.Profiler
         {
             if (c != _eyeCam) return;
             Camera.onPostRender -= EyePostRender;
+            ShotFrame = Time.frameCount;
             var src = RenderTexture.active;
             if (src == null) { Log.LogWarning("eye shot: no active render target after the eye camera"); return; }
             RenderTexture rt = null; Texture2D tex = null;

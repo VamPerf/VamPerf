@@ -11,7 +11,8 @@ namespace VamPerf.CpuBoost
     /// On / On their Update only copies values that did not change (and allocates a List per frame in VaM's
     /// CheckResumeSimulation), their FixedUpdate only clamps a kinematic body's zero velocity. The Atom component and
     /// every other script (plugins, lights, triggers, UI) keep running. Woken in the same frame check when anything moves
-    /// the control (Transform.hasChanged), when it is grabbed / selected / highlighted, before VaM resets its physics,
+    /// the control (Transform.hasChanged), when it is grabbed / selected / highlighted, when its state is no longer On / Lock
+    /// (a trigger or plugin linked it, let it follow, switched it off), before VaM resets its physics,
     /// at a load and when VaM leaves Play mode (edit mode draws the controls' handles from that Update).
     /// shortcut: another plugin that clears Transform.hasChanged itself could hide a move of a frozen atom; nothing in
     /// VaM uses the flag.
@@ -82,8 +83,8 @@ namespace VamPerf.CpuBoost
                 if (f.Atom.on != f.On) { Thaw(f, f.Atom.on ? "switched on" : "switched off"); continue; }
                 foreach (var c in f.Fcv)
                 {
-                    if (c == null || c.control == null || c.control.hasChanged || c.isGrabbing || c.selected || c.highlighted)
-                    { Thaw(f, c == null || c.control == null ? "controller gone" : c.isGrabbing ? "grabbed" : c.selected ? "selected" : c.highlighted ? "highlighted" : "moved"); break; }
+                    if (c == null || c.control == null || c.control.hasChanged || c.isGrabbing || c.selected || c.highlighted || StateMoves(c))
+                    { Thaw(f, c == null || c.control == null ? "controller gone" : c.isGrabbing ? "grabbed" : c.selected ? "selected" : c.highlighted ? "highlighted" : StateMoves(c) ? State(c) : "moved"); break; }
                 }
             }
 
@@ -101,8 +102,11 @@ namespace VamPerf.CpuBoost
             var example = report ? new Dictionary<string, string>() : null;
             foreach (var a in sc.GetAtoms())
             {
-                if (a == null || _frozen.ContainsKey(a)) continue;
-                string no = Candidate(a);
+                if (a == null) continue;
+                Frozen fr;
+                bool frozen = _frozen.TryGetValue(a, out fr);
+                string no = Candidate(a, frozen);
+                if (frozen) { if (no != null) Thaw(fr, no); continue; }
                 if (no == null)
                 {
                     bool moved = false;
@@ -128,8 +132,16 @@ namespace VamPerf.CpuBoost
             }
         }
 
-        /// <summary>null = may freeze, else why not.</summary>
-        private static string Candidate(Atom a)
+        // On / Lock: nothing but the control moves it (Lock = not at all)
+        private static bool StateMoves(FreeControllerV3 c)
+        {
+            var ps = c.currentPositionState; var rs = c.currentRotationState;
+            return (ps != FreeControllerV3.PositionState.On && ps != FreeControllerV3.PositionState.Lock) || (rs != FreeControllerV3.RotationState.On && rs != FreeControllerV3.RotationState.Lock);
+        }
+        private static string State(FreeControllerV3 c) { return "state " + c.currentPositionState + "/" + c.currentRotationState; }
+
+        /// <summary>null = may freeze (or stay frozen), else why not.</summary>
+        private static string Candidate(Atom a, bool frozen)
         {
             if (a.type == "Person" || a.type == "CoreControl") return "type";
             if (!a.isActiveAndEnabled) return "inactive"; // switched-off atoms (on = false) still run their controllers: frozen too, woken when switched on
@@ -139,10 +151,8 @@ namespace VamPerf.CpuBoost
             if (fcv == null || fcv.Length == 0) return "no controller";
             foreach (var c in fcv)
             {
-                if (c == null || c.control == null || !c.enabled) return "controller off";
-                var ps = c.currentPositionState; var rs = c.currentRotationState; // On / Lock: nothing but the control moves it (Lock = not at all)
-                if ((ps != FreeControllerV3.PositionState.On && ps != FreeControllerV3.PositionState.Lock) || (rs != FreeControllerV3.RotationState.On && rs != FreeControllerV3.RotationState.Lock))
-                    return "state " + c.currentPositionState + "/" + c.currentRotationState;
+                if (c == null || c.control == null || (!frozen && !c.enabled)) return "controller off";
+                if (StateMoves(c)) return State(c);
                 if (c.isGrabbing || c.selected || c.highlighted) return "handled";
                 var rb = c.followWhenOffRB;
                 if (rb != null && !rb.isKinematic) return "physics body";

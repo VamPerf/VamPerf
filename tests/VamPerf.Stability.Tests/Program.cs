@@ -147,6 +147,69 @@ internal static class Program
             Eq(2, AutosaveSlots.Next(new long[] { 50, 0, 40 }), "first free slot");
             Eq(3, AutosaveSlots.Next(new long[] { 50, 60, 40 }), "oldest");
         });
+        Test("Autosave_SlotOfFile", () =>
+        {
+            bool tmp;
+            Eq(4, AutosaveSlots.SlotOf("autosave_4.json", out tmp), "a slot, whatever Slots says now"); Eq(false, tmp, "not a .tmp");
+            Eq(12, AutosaveSlots.SlotOf("autosave_12.json.tmp", out tmp), "its .tmp"); Eq(true, tmp, "a .tmp");
+            foreach (string f in new[] { "autosave_0.json", "autosave_-1.json", "autosave_04.json", "autosave_4.jpg", "autosave_4.json.fav", "autosave_x.json", "autosave_.json", "autosave_4.old.json", "recovered_20261213_182400.json", "autosave_99999999999.json" })
+                Eq(0, AutosaveSlots.SlotOf(f, out tmp), f);
+        });
+        Test("Autosave_LoweredSlotsHideNothing", () => InTempFolder(dir =>
+        {
+            // Slots was 5, the user set 2, then a power cut: the newest autosave of that session is in slot 4
+            var t = new DateTime(2026, 12, 20, 12, 0, 0);
+            foreach (int i in new[] { 1, 2, 3, 4 }) { string f = Path.Combine(dir, AutosaveSlots.Name(i)); File.WriteAllText(f, "{}"); File.SetLastWriteTime(f, t.AddMinutes(i)); }
+            File.WriteAllText(Path.Combine(dir, "autosave_5.json"), "{ cut off"); File.SetLastWriteTime(Path.Combine(dir, "autosave_5.json"), t.AddMinutes(9));
+            File.WriteAllText(Path.Combine(dir, "autosave_4.jpg"), "x");
+            RecoveryPlan p = AutosaveRecovery.Plan(AutosaveRecovery.Files(dir), true, t.Ticks, t.AddHours(1).Ticks, TimeSpan.FromDays(2).Ticks);
+            Eq(4, p.RecoverSlot, "the newest whole one"); Eq(t.AddMinutes(4).Ticks, p.RecoverTicks, "its time");
+            Eq(0, AutosaveRecovery.Files(Path.Combine(dir, "none")).Count, "no autosave folder yet");
+        }));
+
+        Test("TextureKey_SameFileOfVamsTextureCache", () =>
+        {
+            // VaM names a texture cache file by the image's file name and options: the same file in two packages (or folders) is one cache file
+            string a = TextureKey.Of("A.Look.1:/Custom/Atom/Person/Textures/x/FaceD.jpg", "A.Look.1:/Custom/Atom/Person/Textures/x/FaceD.jpg:C");
+            Eq("FaceD.jpg:C", a, "file name + options");
+            Eq(a, TextureKey.Of("B.Look.2:/Custom/y/FaceD.jpg", "B.Look.2:/Custom/y/FaceD.jpg:C"), "another package");
+            Eq(a, TextureKey.Of("Custom\\y\\FaceD.jpg", "Custom\\y\\FaceD.jpg:C"), "backslashes");
+            Eq("FaceD.jpg", TextureKey.Of("FaceD.jpg", "FaceD.jpg"), "no folder, no options");
+            Eq("FaceN.jpg:C:L:N", TextureKey.Of("a/FaceN.jpg", "a/FaceN.jpg:C:L:N"), "other options = another cache file");
+        });
+        Test("Recovered_NewestFiveStay_OlderOnesGoAfterTwoWeeks", () => InTempFolder(dir =>
+        {
+            var now = new DateTime(2026, 12, 24, 12, 0, 0);
+            Action<string, double> make = (name, daysOld) => { string f = Path.Combine(dir, name); File.WriteAllText(f, "{}"); File.SetLastWriteTime(f, now.AddDays(-daysOld)); };
+            for (int i = 1; i <= 8; i++) make(RecoveredCopies.Name(now.AddDays(-20 - i)), 8 + i); // autosaves of 21..28 days ago, copied 9..16 days ago
+            Eq("recovered_20261203_120000.json", RecoveredCopies.Name(now.AddDays(-21)), "name");
+            var gone = RecoveredCopies.Prune(dir, now);
+            Eq(RecoveredCopies.Name(now.AddDays(-28)) + "," + RecoveredCopies.Name(now.AddDays(-27)), string.Join(",", gone.ToArray()), "of the three oldest, the two copied more than two weeks ago");
+            Eq(6, Directory.GetFiles(dir).Length, "left");
+            Eq(1, RecoveredCopies.Prune(dir, now.AddDays(30)).Count, "a month later the third goes"); Eq(5, Directory.GetFiles(dir).Length, "the newest five always stay");
+            Eq(0, RecoveredCopies.Prune(dir, now.AddDays(3000)).Count, "however old they get");
+        }));
+        Test("Recovered_ManyCrashesInOneDayKeepEverything", () => InTempFolder(dir =>
+        {
+            var now = new DateTime(2026, 12, 24, 23, 0, 0);
+            for (int i = 0; i < 12; i++) { string f = Path.Combine(dir, RecoveredCopies.Name(now.AddHours(-i))); File.WriteAllText(f, "{}"); File.SetLastWriteTime(f, now.AddHours(-i)); }
+            Eq(0, RecoveredCopies.Prune(dir, now).Count, "nobody may have looked at them yet");
+            // the clock was wrong when this one was saved: the oldest by name, but made just now
+            string odd = Path.Combine(dir, RecoveredCopies.Name(new DateTime(2020, 1, 1))); File.WriteAllText(odd, "{}"); File.SetLastWriteTime(odd, now);
+            Eq(0, RecoveredCopies.Prune(dir, now).Count, "the one just made stays");
+        }));
+        Test("Recovered_WhatTheUserTouchedStays", () => InTempFolder(dir =>
+        {
+            var now = new DateTime(2026, 12, 24, 12, 0, 0);
+            Action<string> old = name => { string f = Path.Combine(dir, name); File.WriteAllText(f, "{}"); File.SetLastWriteTime(f, now.AddDays(-60)); };
+            for (int i = 0; i < 8; i++) old(RecoveredCopies.Name(now.AddDays(-60 - i)));
+            old(RecoveredCopies.Name(now.AddDays(-67)).Replace(".json", ".jpg"));   // saved over with VaM: that writes a picture
+            old(RecoveredCopies.Name(now.AddDays(-66)) + ".fav");                   // marked as a favourite in VaM's browser
+            foreach (string n in new[] { "recovered_my room.json", "recovered_20261001_1200.json", "autosave_1.json", "my scene.json" }) old(n);
+            var gone = RecoveredCopies.Prune(dir, now);
+            Eq(RecoveredCopies.Name(now.AddDays(-65)), string.Join(",", gone.ToArray()), "of the three oldest only the untouched one goes");
+            Eq(13, Directory.GetFiles(dir).Length, "everything else is left");
+        }));
 
         Test("Recovery_LooksComplete", () =>
         {

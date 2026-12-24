@@ -16,7 +16,7 @@ namespace VamPerf.PersonLOD
     /// draws that Person's plain zones with its tessellated twin (VaM's own Phong tessellation) at that factor, and names the
     /// materials it drives in "VamPerf.Skin.SmoothedMaterials" (HashSet&lt;int&gt; of instance ids), which TessellationByDistance
     /// leaves alone. No reference between the two DLLs. Without SkinShader the published values have no effect.
-    /// Distance = viewer (headset or desktop camera) to the box around the bones of the Person's DRAWN skin (VaM also calls
+    /// Distance = viewer (headset or desktop camera), or a nearer camera that films the Person (Watched.cs), to the box around the bones of the Person's DRAWN skin (VaM also calls
     /// the draw method of placeholder skins on an unposed rig at the origin: those are not counted).
     /// </summary>
     internal static class SmoothPlain
@@ -70,10 +70,10 @@ namespace VamPerf.PersonLOD
             if (ForceDistanceM >= 0f) d = ForceDistanceM;
             else
             {
-                Vector3 cam, min, max; float scale;
-                if (!Viewer.Position(out cam) || !PersonBounds.BonesBox(skin.root, out min, out max, out scale)) return;
+                Vector3 min, max; float scale;
+                if (!PersonBounds.BonesBox(skin.root, out min, out max, out scale)) return;
                 var box = new Bounds(); box.SetMinMax(min, max);
-                d = Mathf.Sqrt(box.SqrDistance(cam));
+                if (!Watched.Distance(box, skin.gameObject.layer, out d)) return;
             }
             s.Distance = d;
             s.Step = StandDown.Foreign(s.Atom) ? Steps : StepAt(d, NearM, FarM, s.Step);

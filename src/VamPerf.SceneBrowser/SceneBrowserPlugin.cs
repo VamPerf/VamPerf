@@ -17,7 +17,7 @@ namespace VamPerf.SceneBrowser
     /// <summary>The hub's scene classification inside VaM's own file browser: "[Main]" / "[Variant]" / "[Lite]" / "[Look demo]" in
     /// front of a package scene's name, and optionally look-demo scenes hidden. Reads BepInEx\VamPerf\scene_classes.json (written
     /// by the hub); without that file nothing changes. One patch: VaM's FileBrowser.SyncDisplayed (it lays out one page).</summary>
-    [BepInPlugin(Guid, "VamPerf SceneBrowser", "0.9.2")]
+    [BepInPlugin(Guid, "VamPerf SceneBrowser", "1.0.0")]
     public class SceneBrowserPlugin : BaseUnityPlugin
     {
         public const string Guid = "dev.vamperf.scenebrowser";
@@ -39,7 +39,12 @@ namespace VamPerf.SceneBrowser
         private static VamPerf.Shared.ModuleStatus _status;
         private bool _statusOn;
         // end of start-up (after every Awake): running unless a failure was reported
-        private void Start() { if (_statusOn && _status.State == VamPerf.Shared.ModuleStatus.Off) _status.Set(VamPerf.Shared.ModuleStatus.Running); }
+        private void Start()
+        {
+            if (_statusOn && _status.State == VamPerf.Shared.ModuleStatus.Off) _status.Set(VamPerf.Shared.ModuleStatus.Running);
+            // read before the first browser opens: nothing lays its first page out again once the classes are there
+            if (_on) { try { Refresh(); } catch (Exception e) { Logger.LogWarning("SceneBrowser: " + _file + " not checked yet: " + e.Message); } }
+        }
 
         private void Awake()
         {
@@ -66,6 +71,7 @@ namespace VamPerf.SceneBrowser
                 if (sync == null || _hide == null || _sorted == null || _sorted.FieldType != typeof(List<FileBrowser.FileAndDirInfo>))
                 {
                     Logger.LogWarning("SceneBrowser: VaM's file browser is not as expected: off");
+                    _status.Set(VamPerf.Shared.ModuleStatus.StoodDown, "VaM's file browser is not as expected (another VaM build?).");
                     return;
                 }
                 _file = Path.Combine(Path.Combine(Paths.BepInExRootPath, "VamPerf"), "scene_classes.json");

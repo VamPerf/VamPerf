@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -170,6 +171,14 @@ namespace VamPerf.Stability
     {
         public static string Name(int slot) { return "autosave_" + slot + ".json"; }
 
+        /// <summary>N of "autosave_N.json" (or its .tmp), 0 for any other file.</summary>
+        public static int SlotOf(string file, out bool tmp)
+        {
+            tmp = file.EndsWith(".tmp", StringComparison.Ordinal);
+            int n;
+            return file.StartsWith("autosave_", StringComparison.Ordinal) && int.TryParse(file.Substring(9).Split('.')[0], out n) && n > 0 && file == Name(n) + (tmp ? ".tmp" : "") ? n : 0;
+        }
+
         /// <summary>stamps[i] = last write time of slot i+1 in ticks, 0 when the slot is free.</summary>
         public static int Next(long[] stamps)
         {
@@ -293,6 +302,41 @@ namespace VamPerf.Stability
             return plan;
         }
 
+        /// <summary>Every autosave in the folder, also of slots above today's Slots setting (it may have been lowered since).</summary>
+        public static List<SlotFile> Files(string folder)
+        {
+            var files = new List<SlotFile>();
+            if (!Directory.Exists(folder)) return files;
+            foreach (string f in Directory.GetFiles(folder, "autosave_*"))
+            {
+                bool tmp;
+                int slot = AutosaveSlots.SlotOf(Path.GetFileName(f), out tmp);
+                if (slot > 0) files.Add(new SlotFile { Slot = slot, IsTmp = tmp, TimeTicks = File.GetLastWriteTime(f).Ticks, Complete = Complete(f) });
+            }
+            return files;
+        }
+
+        // Does the file look like a whole scene file? (a power cut leaves zero-filled files; a write that failed leaves a cut-off one)
+        public static bool Complete(string file)
+        {
+            try
+            {
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long length = fs.Length;
+                    var head = new byte[(int)Math.Min(4096, length)];
+                    int n = fs.Read(head, 0, head.Length);
+                    if (n < head.Length) Array.Resize(ref head, n);
+                    var tail = new byte[(int)Math.Min(4096, length)];
+                    fs.Seek(-tail.Length, SeekOrigin.End);
+                    n = fs.Read(tail, 0, tail.Length);
+                    if (n < tail.Length) Array.Resize(ref tail, n);
+                    return LooksComplete(head, tail, length);
+                }
+            }
+            catch { return false; }
+        }
+
         /// <summary>head / tail: the first and last bytes of the file (a few KB each); length: the whole file's size.</summary>
         public static bool LooksComplete(byte[] head, byte[] tail, long length)
         {
@@ -306,6 +350,42 @@ namespace VamPerf.Stability
             int j = tail.Length - 1;
             while (j >= 0 && (tail[j] == ' ' || tail[j] == '\t' || tail[j] == '\r' || tail[j] == '\n')) j--;
             return j >= 0 && tail[j] == '}';
+        }
+    }
+
+    /// <summary>FasterTextures: requests with the same key can share one file of VaM's texture cache, whose name holds the image's file name
+    /// and options but no folder or package.</summary>
+    internal static class TextureKey
+    {
+        private static readonly char[] Slashes = { '/', '\\' };
+
+        /// <param name="signature">VaM's own: the path with the options behind it</param>
+        public static string Of(string path, string signature) { return signature.Substring(path.LastIndexOfAny(Slashes) + 1); }
+    }
+
+    /// <summary>
+    /// The recovered_ copies of crashed sessions (about 8 MB each): the newest five always stay; an older one goes two weeks after it was
+    /// made, so a row of crashes never removes work nobody has looked at yet. One with a file beside it (the picture VaM writes when a
+    /// scene is saved over it, a favourite) belongs to the user and is never touched.
+    /// </summary>
+    internal static class RecoveredCopies
+    {
+        public static string Name(DateTime autosaved) { return "recovered_" + autosaved.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".json"; }
+
+        /// <returns>the names of the files it removed</returns>
+        public static List<string> Prune(string folder, DateTime now)
+        {
+            var names = new List<string>();
+            foreach (string f in Directory.GetFiles(folder, "recovered_*.json")) if (Regex.IsMatch(Path.GetFileName(f), @"^recovered_\d{8}_\d{6}\.json$")) names.Add(Path.GetFileName(f));
+            names.Sort(StringComparer.Ordinal); // the time in the name: the newest last
+            var gone = new List<string>();
+            for (int i = 0; i < names.Count - 5; i++)
+            {
+                string f = Path.Combine(folder, names[i]);
+                if ((now - File.GetLastWriteTime(f)).TotalDays <= 14 || Directory.GetFiles(folder, Path.GetFileNameWithoutExtension(f) + ".*").Length > 1) continue;
+                try { File.Delete(f); gone.Add(names[i]); } catch { } // held by another program: next time
+            }
+            return gone;
         }
     }
 

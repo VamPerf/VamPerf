@@ -291,7 +291,7 @@ namespace VamPerf.RealismStack
             Draw(RS.Grade, src, dst, cam, RS.Sharpen, RS.FinishOn);
         }
 
-        internal static bool DlssActive() { return AppDomain.CurrentDomain.GetData("VamPerf.Dlss.Active") is bool b && b; }
+        internal static bool DlssActive() { return object.Equals(AppDomain.CurrentDomain.GetData("VamPerf.Dlss.Active"), true); } // C# 4: tools\stereo_test.ps1 builds this file with Unity 2018.1
 
         private static Material _post;
         private static object[] _postData;

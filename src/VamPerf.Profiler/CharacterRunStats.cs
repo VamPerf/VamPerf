@@ -35,7 +35,7 @@ namespace VamPerf.Profiler
         private static List<AccessTools.FieldRef<DAZCharacterRun, float>> _fields;
         private static List<string> _names;
         private static DAZCharacterRun[] _runs = new DAZCharacterRun[0];
-        private static float _start = -1f, _end, _findAt;
+        private static float _start = -1f, _end, _planned, _findAt;
         private static readonly List<float> FrameMs = new List<float>(8192);
         private static readonly List<int> PhysicsSteps = new List<int>(8192);
         private static List<float>[] _values; // [field] -> per frame, summed over all Persons
@@ -59,11 +59,21 @@ namespace VamPerf.Profiler
                     _names.Add(n);
                 }
             }
-            _start = Time.realtimeSinceStartup + StartAfter;
+            _planned = Time.realtimeSinceStartup + StartAfter;
+            _start = SceneOverlay.Path == "" ? _planned : float.MaxValue;
             _end = _start + Length;
             FrameMs.Clear(); PhysicsSteps.Clear(); PerPerson.Clear();
             _values = new List<float>[_fields.Count];
             for (int i = 0; i < _values.Length; i++) _values[i] = new List<float>(8192);
+            _findAt = _start - 1f;
+        }
+
+        /// <summary>The scene overlay's atoms are there: the window that waited for them starts, not before 'from'.</summary>
+        public static void OverlayReady(float from)
+        {
+            if (_start != float.MaxValue) return;
+            _start = Math.Max(_planned, from);
+            _end = _start + Length;
             _findAt = _start - 1f;
         }
 

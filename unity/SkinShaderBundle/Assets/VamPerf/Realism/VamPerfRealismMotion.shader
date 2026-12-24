@@ -64,7 +64,8 @@ Shader "Hidden/VamPerf/Realism/Motion"
                 int eye = 0;
             #endif
                 v2f o;
-                o.pos = mul(UNITY_MATRIX_VP, wp);
+                // 5 mm towards the eye: the camera depth holds the tessellated (rounder) skin, the flat mesh behind it failed the depth test in patches
+                o.pos = mul(UNITY_MATRIX_VP, float4(wp.xyz + normalize(_WorldSpaceCameraPos - wp.xyz) * 0.005, 1));
                 o.now = mul(_VamPerfCurVP[eye], wp);
                 o.before = mul(_VamPerfPrevVP[eye], wq);
                 return o;

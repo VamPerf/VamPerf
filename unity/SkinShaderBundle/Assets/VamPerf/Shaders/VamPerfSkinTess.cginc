@@ -15,7 +15,7 @@ sampler2D _TessTex;
 float _Tess, _TessPhong;
 
 struct VamTessIn { float2 uv : TEXCOORD0; uint id : SV_VertexID; };
-struct VamTessCP { float4 vertex : INTERNALTESSPOS; float3 normal : NORMAL; float4 tangent : TANGENT; float2 uv : TEXCOORD0; float thick : TEXCOORD1; };
+struct VamTessCP { float4 vertex : INTERNALTESSPOS; float3 normal : NORMAL; float4 tangent : TANGENT; float2 uv : TEXCOORD0; float thick : TEXCOORD1; float3 vlight : TEXCOORD2; };
 // v0.3: the lit passes define VAMTESS_GETTHICK / VAMTESS_SETTHICK (thickness map for translucency, VamPerfSkin.cginc); the
 // shadow caster does not (thickness -1, unused)
 struct VamTessFactors { float edge[3] : SV_TessFactor; float inside : SV_InsideTessFactor; };
@@ -31,6 +31,11 @@ VamTessCP VamTessVert(VamTessIn IN)
     o.thick = VAMTESS_GETTHICK(IN.id);
 #else
     o.thick = -1;
+#endif
+#ifdef VAMTESS_GETVLIGHT
+    o.vlight = VAMTESS_GETVLIGHT(o.vertex, o.normal);
+#else
+    o.vlight = 0;
 #endif
     return o;
 }
@@ -69,6 +74,9 @@ VAMTESS_OUT VamTessDomain(VamTessFactors tf, const OutputPatch<VamTessCP, 3> vi,
     VAMTESS_OUT o = VamTessOutput(pos, n, t, uv);
 #ifdef VAMTESS_SETTHICK
     VAMTESS_SETTHICK(o, vi[0].thick * bary.x + vi[1].thick * bary.y + vi[2].thick * bary.z)
+#endif
+#ifdef VAMTESS_SETVLIGHT
+    VAMTESS_SETVLIGHT(o, vi[0].vlight * bary.x + vi[1].vlight * bary.y + vi[2].vlight * bary.z)
 #endif
     return o;
 }

@@ -47,6 +47,13 @@ namespace VamPerf.LivingCharacter
         public double BlinkMeanInterval = 3.6, BlinkMinInterval = 1.2, BlinkMaxInterval = 10.0, BlinkIntervalSigma = 0.45;
         public double BlinkCloseTime = 0.075, BlinkHoldTime = 0.035, BlinkOpenTime = 0.17;
         public double DoubleBlinkChance = 0.12, GazeBlinkChance = 0.55, GazeBlinkMinDeg = 18.0;
+        /// <summary>Pauses for this many blinks per minute; the limits scale with them. 15 = 4 s, 1.2 to 10 s.</summary>
+        public void SetBlinksPerMinute(double n)
+        {
+            double t = 60.0 / Math.Max(1.0, n);
+            BlinkMeanInterval = t + 0.12 * (t - 4.0);   // fitted (simulated hours): a blink's own length counts at the fast end, blinks that come with a glance at the slow end
+            BlinkMinInterval = 1.2 * t / 4.0; BlinkMaxInterval = 10.0 * t / 4.0;
+        }
         // gaze
         public double EyeYawLimit = 35.0, EyeUpLimit = 20.0, EyeDownLimit = 28.0;
         public double HeadYawLimit = 40.0, HeadPitchLimit = 25.0, HeadShare = 0.3, HeadShareFromDeg = 10.0, HeadOmega = 6.0;

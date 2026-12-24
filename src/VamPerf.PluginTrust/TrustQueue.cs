@@ -21,6 +21,7 @@ namespace VamPerf.PluginTrust
         // VaM 1.22's prompt (MVRPlugin.GetPrompt): "Allow load of plugins from addon <uid>? (you should only allow ...)"
         private const string PromptStart = "Allow load of plugins from addon ";
         public const int MaxShown = 10; // packages named in one list; the rest follows in the next one
+        public int Fits = MaxShown;     // how many of them fit on the panel (PluginTrustPlugin measures it)
 
         public bool AutoAcceptAll;
         public readonly List<KeyValuePair<string, T>> Pending = new List<KeyValuePair<string, T>>();
@@ -49,12 +50,12 @@ namespace VamPerf.PluginTrust
             }
         }
 
-        /// <summary>The list to show now (at most MaxShown packages) and its token; the token changes whenever the list does.
+        /// <summary>The list to show now (at most Fits packages) and its token; the token changes whenever the list does.
         /// A decision needs the token of the list it answers.</summary>
         public int Publish(out string[] shown)
         {
             var pk = PendingPackages;
-            shown = (pk.Count > MaxShown ? pk.GetRange(0, MaxShown) : pk).ToArray();
+            shown = (pk.Count > Fits ? pk.GetRange(0, Fits) : pk).ToArray();
             string[] cur;
             if (!_lists.TryGetValue(_token, out cur) || string.Join("\n", cur) != string.Join("\n", shown))
             {
@@ -173,6 +174,30 @@ namespace VamPerf.PluginTrust
         /// <summary>The panel closed: no list is on screen.</summary>
         public void Clear() { _current = _previous = -1; }
 
+        /// <summary>That list is answered: no later click is for it (shown again, it needs its time on screen again).</summary>
+        public void Answered(int token) { if (token == _current) _current = -1; if (token == _previous) _previous = -1; }
+
         public int ForClick(int frame, double time) { return frame - _frame >= 2 && time - _time >= 0.5 ? _current : _previous; }
+    }
+
+    /// <summary>The record of "Trust all": one line per package it changed; "=uid" = was trusted before it, never undone. Unity-free.</summary>
+    public static class TrustRecord
+    {
+        /// <summary>Whether Undo sets this trusted package back: a recorded one, or a newer version of one (VaM hands "always"
+        /// on to a newer version it downloads).</summary>
+        public static bool Undoes(ICollection<string> record, string uid)
+        {
+            if (record.Contains(uid)) return true;
+            string group, g; int version, v;
+            if (record.Contains("=" + uid) || !Split(uid, out group, out version)) return false;
+            foreach (var line in record) if (Split(line, out g, out v) && g == group && v < version) return true;
+            return false;
+        }
+
+        private static bool Split(string uid, out string group, out int version)
+        {
+            int dot = uid.LastIndexOf('.'); group = dot > 0 ? uid.Substring(0, dot) : ""; version = 0;
+            return dot > 0 && int.TryParse(uid.Substring(dot + 1), NumberStyles.None, CultureInfo.InvariantCulture, out version);
+        }
     }
 }

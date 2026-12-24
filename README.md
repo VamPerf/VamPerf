@@ -3,7 +3,7 @@
 VamPerf is a free add-on for **Virt-A-Mate 1 (version 1.22)**. It makes VaM run faster and load quicker, and it can make
 people look more natural. It does not change VaM's own files, and you can remove it at any time.
 
-This is an early version (0.9.2). You need your own copy of VaM. VamPerf is not made by or connected to MeshedVR.
+This is the first public version, **1.0 beta**. You need your own copy of VaM. VamPerf is not made by or connected to MeshedVR.
 
 ## How much faster?
 
@@ -55,43 +55,47 @@ Everything is off until you choose a preset or switch it on.
 
 ## Install
 
-There is no ready-made download yet. You build VamPerf from this code, which takes a few minutes. Best try it on a copy
-of your VaM folder. The commands use `C:\VaM`; put your own folder there.
+1. Download `VamPerf-1.0-beta.zip` from the [Releases page](https://github.com/VamPerf/VamPerf/releases) and unpack it.
+2. Close VaM. Double-click `INSTALL.cmd` and choose your `VaM.exe`.
+3. Choose a preset. That is all: start VaM as always.
 
-1. Install the [.NET SDK 8](https://dotnet.microsoft.com/download/dotnet/8.0).
-2. Unpack [BepInEx 5, x64](https://github.com/BepInEx/BepInEx/releases) (5.4.x) next to `VaM.exe`. Start VaM once and close it.
-3. Only for the skin and the screen effects: install Unity 2018.1.9f2 with Unity Hub.
-   Only for DLSS: unpack the [DLSS SDK](https://github.com/NVIDIA/DLSS) into this project's folder as `dlss_sdk` and install the
-   Visual Studio 2022 Build Tools with C++. Without Unity or the SDK, the installer leaves those parts out.
-4. Download this project, open PowerShell in its folder and run:
+VamPerf needs BepInEx 5, a free mod loader. If you do not have it, the installer asks and then downloads it from its
+[official page](https://github.com/BepInEx/BepInEx/releases). The files are not signed, so Windows may show "Windows protected your
+PC": click "More info", then "Run anyway". Best try VamPerf on a copy of your VaM folder first.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Mode Install -VamPath "C:\VaM"
-powershell -ExecutionPolicy Bypass -File tools\preset.ps1 -Mode Apply -Name Balanced -VamPath "C:\VaM"
-```
+- **Other preset:** close VaM and double-click `CHANGE PRESET.cmd`.
+- **Update:** unpack the new version and run its `INSTALL.cmd`. Press Enter at the preset question to keep your settings.
+- **Remove:** close VaM and double-click `UNINSTALL.cmd`. Your settings are moved to `VamPerf_backup` in the VaM folder.
 
-To change the preset, close VaM and run the second line with another name. Single settings are in
-`BepInEx\config\dev.vamperf.*.cfg` and are explained in [docs/options.md](docs/options.md). The free
+Single settings are in `BepInEx\config\dev.vamperf.*.cfg` and are explained in [docs/options.md](docs/options.md). The free
 [BepInEx Configuration Manager](https://github.com/BepInEx/BepInEx.ConfigurationManager) adds a settings window inside VaM (desktop
 only); the plugin manager needs it. Its key F1 is also used by VaM, so pick another one in its settings.
-
-## Uninstall
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Mode Uninstall -VamPath "C:\VaM"
-```
-
-This removes VamPerf. Your settings are moved to `VamPerf_backup` in the VaM folder.
 
 ## Known problems
 
 - **DLSS with very fast movement** (quick arms, swinging hair) is not fully checked yet. All four presets switch DLSS on
   (desktop, RTX cards). To turn it off, set `Mode = Off` in `dev.vamperf.dlss.cfg`.
 - **DLSS does not work in VR yet.** It switches itself off there.
-- **Hair or clothes can jump** when a woman comes back into view, because her physics was paused. With Performance it can also
-  happen when you walk up to her. To avoid it, set `SoftBodyLod = false` in `dev.vamperf.cpuboost.cfg`.
+- **VaM can crash while it loads a scene.** This is very rare: 6 times in about 1,350 starts during our tests. We do not know the
+  cause yet. If it happens to you, please open an issue and name the scene.
 - **VR is less tested than the desktop.** The loading screen inside the headset is untested and off.
-- Tested only with VaM 1.22.0.13 on Windows 11.
+- **Tested on one PC only:** Windows 11, RTX 5080, VaM 1.22.0.13. AMD, Intel and older cards are not tested yet, so reports are
+  welcome.
+
+## Build it yourself
+
+You only need this if you want to change the code.
+
+1. Install the [.NET SDK 8](https://dotnet.microsoft.com/download/dotnet/8.0), and BepInEx 5 (x64) in your VaM folder. Start VaM once and close it.
+2. Only for the skin and the screen effects: install Unity 2018.1.9f2 with Unity Hub.
+   Only for DLSS: unpack the [DLSS SDK](https://github.com/NVIDIA/DLSS) into this project's folder as `dlss_sdk` and install the
+   Visual Studio 2022 Build Tools with C++. Without Unity or the SDK, the installer leaves those parts out.
+3. Open PowerShell in this project's folder. The commands use `C:\VaM`; put your own folder there.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\install.ps1 -Mode Install -VamPath "C:\VaM"
+powershell -ExecutionPolicy Bypass -File tools\preset.ps1 -Mode Apply -Name Balanced -VamPath "C:\VaM"
+```
 
 ## Credits and licences
 

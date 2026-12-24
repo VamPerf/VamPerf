@@ -16,7 +16,8 @@ namespace VamPerf.Profiler
     /// Atom.RestoreTransform / RestoreParentAtom / Restore / LateRestore / PostRestore, the same per-atom steps a scene
     /// load makes). Unlike VaM's "merge load" this touches nothing else: the desktop camera, player height, world scale
     /// and the running animation stay as the base scene set them, and no load is reported, so every "seconds after load"
-    /// timer of the profiler still counts from the base scene.
+    /// timer of the profiler still counts from the base scene; only the FramePhases / CharacterRunStats windows start later
+    /// when the overlay is not ready by then.
     /// The overlay file is still a normal VaM scene: it can be opened or merge-loaded by hand.
     /// Log: each added atom; for lights the type, range, shadows and position VaM ended up with (read back).
     /// </summary>
@@ -30,7 +31,16 @@ namespace VamPerf.Profiler
         public static void OnSceneLoaded()
         {
             if (string.IsNullOrEmpty(Path) || ProfilerPlugin.Instance == null) return;
-            ProfilerPlugin.Instance.StartCoroutine(Apply());
+            ProfilerPlugin.Instance.StartCoroutine(ApplyThenMeasure());
+        }
+
+        // the measuring windows wait for the overlay: adding two Persons takes 6-17 s with frames of up to 6.7 s, and their last loading frames come up to 2.5 s later
+        private static IEnumerator ApplyThenMeasure()
+        {
+            yield return ProfilerPlugin.Instance.StartCoroutine(Apply());
+            float from = Time.realtimeSinceStartup + 5f;
+            FramePhases.OverlayReady(from);
+            CharacterRunStats.OverlayReady(from);
         }
 
         private static IEnumerator Apply()
