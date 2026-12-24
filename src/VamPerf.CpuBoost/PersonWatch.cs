@@ -100,7 +100,7 @@ namespace VamPerf.CpuBoost
                     p.Body = body.ToArray();
                 }
             }
-            // mirrors + lights: searched only when the scene's atoms change (cb1_p6: FindObjectsOfType every 2 s scans every object); the
+            // mirrors + lights: searched only when the scene's atoms change (FindObjectsOfType every 2 s scans every object); the
             // signature covers a delete + an add within one scan
             int sig = 17;
             foreach (var a in sc.GetAtoms()) sig = unchecked(sig * 31 + (a != null ? a.GetInstanceID() : 0));

@@ -94,7 +94,7 @@ namespace VamPerf.CpuBoost
 
         // the physics meshes per Person: walked only for a new Person or character, until the Person is complete (a Person added while it
         // was still being built kept no meshes), when a mesh was destroyed (VaM rebuilds them), and for a Person without any (VaM's men)
-        // at most 5 times (cb1_p6: re-walking every man every 2 s was part of a ~40 ms hitch with 6 Persons)
+        // at most 5 times (re-walking every man every 2 s was part of a ~40 ms hitch with 6 Persons)
         private void MeshScan()
         {
             foreach (var w in _watch.Persons)

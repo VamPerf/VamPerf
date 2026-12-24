@@ -230,7 +230,7 @@ namespace VamPerf.Stability
             try
             {
                 string tmp = _statusFile + ".tmp";
-                Autosave.WriteFlushed(tmp, new UTF8Encoding(false).GetBytes(sb.ToString()));
+                SafeFile.WriteFlushed(tmp, new UTF8Encoding(false).GetBytes(sb.ToString()));
                 if (File.Exists(_statusFile)) File.Delete(_statusFile);
                 File.Move(tmp, _statusFile);
             }

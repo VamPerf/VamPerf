@@ -215,7 +215,7 @@ namespace VamPerf.LoadingOverlay
             if (_st.Trust.Length > 0 && _st.TrustToken > 0)
             {
                 // the buttons answer exactly this list: its token goes back with the answer
-                if (_st.TrustToken != _cardToken) { _prevCardToken = _cardToken; _cardToken = _st.TrustToken; _cardTokenAt = DateTime.UtcNow; }
+                if (_st.TrustToken != _cardToken) { if ((DateTime.UtcNow - _cardTokenAt).TotalSeconds >= 0.5) _prevCardToken = _cardToken; _cardToken = _st.TrustToken; _cardTokenAt = DateTime.UtcNow; } // a list nobody had time to read is never "the one before"
                 _trustText.Text = "This scene wants to run plugins from " + _st.Trust.Length + (_st.Trust.Length == 1 ? " package:" : " packages:") + "\n  " +
                     string.Join("\n  ", _st.Trust) + (_st.TrustMore > 0 ? "\n  (" + _st.TrustMore + " more package(s) asked next)" : "") +
                     "\n\nOnly allow plugins from sources you trust. 'Always' is remembered per package (VaM's own setting).";

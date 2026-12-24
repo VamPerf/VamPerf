@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 
 namespace VamPerf.Stability
@@ -181,6 +183,66 @@ namespace VamPerf.Stability
         }
     }
 
+    /// <summary>File writes that never leave a moment without a whole file under the final name (Unity-free).</summary>
+    internal static class SafeFile
+    {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FlushFileBuffers(IntPtr handle);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool MoveFileEx(string from, string to, int flags);
+
+        /// <summary>Through target.tmp. When only the last step fails, the finished .tmp stays: the next start takes it (AutosaveRecovery).</summary>
+        public static void Save(string target, byte[] bytes)
+        {
+            string tmp = target + ".tmp";
+            try { WriteFlushed(tmp, bytes); }
+            catch { try { File.Delete(tmp); } catch { } throw; } // a cut-off file must not be taken for a finished one at the next start
+            Replace(tmp, target);
+        }
+
+        // Written and forced to the disk: a power cut can zero-fill files written shortly before.
+        public static void WriteFlushed(string path, byte[] bytes)
+        {
+            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush();
+#pragma warning disable 618
+                FlushFileBuffers(fs.Handle);
+#pragma warning restore 618
+            }
+        }
+
+        // One step for Windows, back only when it is on the disk (9 = replace existing 1 + write through 8)
+        public static void Replace(string tmp, string target)
+        {
+            if (!MoveFileEx(tmp, target, 9)) throw new IOException(Path.GetFileName(tmp) + " could not be renamed (Windows error " + Marshal.GetLastWin32Error() + ")");
+        }
+    }
+
+    /// <summary>
+    /// When a scene of ours (crash recovery, the hub's Play scene) may load after VaM's start (Unity-free): 60 frames and 1.5 s after
+    /// VaM's own start scene (its load coroutine still runs some frames after isLoading goes false). With VaM's start screen on (its
+    /// default) VaM loads no scene at all: then the same time after VaM is ready. Any other load is the user's choice: ours is dropped.
+    /// </summary>
+    internal sealed class StartGate
+    {
+        private int _frame = -1;
+        private float _time;
+        private bool _wasLoading, _loadSeen;
+        public bool Dropped { get; private set; }
+
+        /// <summary>Every frame. ownStart = the scene loading now is VaM's own start scene; ready = VaM is up and asks nothing. true = load now.</summary>
+        public bool Step(bool loading, bool ownStart, bool ready, int frame, float now)
+        {
+            if (loading && !_wasLoading) { if (_loadSeen || !ownStart) Dropped = true; _loadSeen = true; }
+            _wasLoading = loading;
+            if (Dropped || loading || !ready) { _frame = -1; return false; }
+            if (_frame < 0) { _frame = frame + 60; _time = now + 1.5f; }
+            return frame >= _frame && now >= _time;
+        }
+    }
+
     /// <summary>One file of the autosave folder as the recovery decision sees it.</summary>
     internal sealed class SlotFile
     {
@@ -193,19 +255,20 @@ namespace VamPerf.Stability
     internal sealed class RecoveryPlan
     {
         public readonly List<int> DeleteTmp = new List<int>();     // slots whose .tmp is removed
-        public readonly List<int> RenameTmp = new List<int>();     // slots whose .tmp becomes the slot file
+        public readonly List<int> RenameTmp = new List<int>();     // slots whose .tmp becomes (or replaces) the slot file
         public int RecoverSlot;                                    // 0 = nothing to recover
         public long RecoverTicks;
+        public bool TooOld;                                        // the session began longer ago than the limit: keep its work, do not load it by itself
         public string Why = "";                                    // why nothing is recovered (for the log)
     }
 
     /// <summary>
     /// What to do with the autosave folder at start (Unity-free). A file counts only when it is Complete: power
     /// cuts leave zero-filled files, and a write that threw leaves a cut-off .tmp.
-    /// - a .tmp whose slot file is missing and that is complete = the cut came between "old slot deleted" and "new file
-    ///   renamed": it becomes the slot; every other .tmp is removed;
-    /// - recovery only when the session marker exists, its time can be read and is not older than maxAgeTicks: the newest
-    ///   complete slot written at or after the marker's time.
+    /// - a complete .tmp whose slot file is missing, damaged or older = the cut came after the write and before the rename: it is
+    ///   the newer save and becomes the slot; every other .tmp is removed;
+    /// - recovery only when the session marker exists and its time can be read: the newest complete slot written at or after the
+    ///   marker's time (TooOld when the marker is older than maxAgeTicks).
     /// </summary>
     internal static class AutosaveRecovery
     {
@@ -217,12 +280,13 @@ namespace VamPerf.Stability
             foreach (SlotFile f in files)
             {
                 if (!f.IsTmp) continue;
-                if (!slots.ContainsKey(f.Slot) && f.Complete) { plan.RenameTmp.Add(f.Slot); slots[f.Slot] = new SlotFile { Slot = f.Slot, TimeTicks = f.TimeTicks, Complete = true }; }
+                SlotFile old;
+                if (f.Complete && (!slots.TryGetValue(f.Slot, out old) || !old.Complete || f.TimeTicks > old.TimeTicks)) { plan.RenameTmp.Add(f.Slot); slots[f.Slot] = new SlotFile { Slot = f.Slot, TimeTicks = f.TimeTicks, Complete = true }; }
                 else plan.DeleteTmp.Add(f.Slot);
             }
             if (!markerExists) { plan.Why = "the last session ended normally"; return plan; }
             if (markerTicks <= 0) { plan.Why = "the session marker cannot be read"; return plan; }
-            if (nowTicks - markerTicks > maxAgeTicks) { plan.Why = "the session marker is too old"; return plan; }
+            plan.TooOld = nowTicks - markerTicks > maxAgeTicks;
             foreach (SlotFile f in slots.Values)
                 if (f.Complete && f.TimeTicks >= markerTicks && f.TimeTicks > plan.RecoverTicks) { plan.RecoverSlot = f.Slot; plan.RecoverTicks = f.TimeTicks; }
             if (plan.RecoverSlot == 0) plan.Why = "that session has no complete autosave";

@@ -85,7 +85,7 @@ namespace VamPerf.Stability
             if (Config.Bind("Parts", "GetMissing", true, "Download the missing packages with VaM's own Hub downloader when the VamPerf hub asks for it (BepInEx\\VamPerf\\get_missing.txt, written by its 'Get missing packages' button; progress in get_missing_status.json). Does nothing without that file; the file is deleted when VaM starts.").Value)
                 StartPart("GetMissing", () => _getMissing = GetMissing.Take(new Harmony(Guid + ".getmissing")));
             // after Autosave: a pending crash-recovery load wins over the hub's start scene
-            if (Config.Bind("Parts", "StartScene", true, "Load the scene the VamPerf hub asks for (BepInEx\\VamPerf\\start_scene.txt, written by its Play scene button) once VaM's start scene has loaded. Does nothing without that file; the file is deleted when VaM starts.").Value)
+            if (Config.Bind("Parts", "StartScene", true, "Load the scene the VamPerf hub asks for (BepInEx\\VamPerf\\start_scene.txt, written by its Play scene button) once VaM is up (also with VaM's start screen on). Does nothing without that file; the file is deleted when VaM starts.").Value)
                 StartPart("StartScene", () => _start = new StartScene((_autosave != null && _autosave.RecoveryLoadPending) || (_getMissing != null && _getMissing.Active)));
             if (faster) { _boost = new LoadBoost(); PartState("FasterLoad", VamPerf.Shared.ModuleStatus.Running); }
             if (Config.Bind("Parts", "HiddenGC", false, "After a scene load, once its textures are in, run Mono's full garbage collection (~0.5 s with VaM's heap) while the loading screen is still up, so VaM's own collection does not freeze the scene a few seconds after it shows. Meant for use with VamPerf SmartLoading; off by default.").Value)
@@ -216,16 +216,21 @@ namespace VamPerf.Stability
                     _autosave.Update(sc, loading, now);
                 }, () => { _autosave = null; Banner("VamPerf autosave stopped after an error (see the BepInEx log): no more autosaves in this session.", 15f); });
             if (_start != null)
-                Run("StartScene", () =>
-                {
-                    if (started) _start.OnLoadStart();
-                    if (ended) _start.OnLoadEnd(now);
-                    _start.Update(sc, loading, now);
-                }, () => _start = null);
+                Run("StartScene", () => _start.Update(sc, loading, now), () => _start = null);
             bool settling = _calm != null && _calm.Holding;
             if (_gc != null) Run("HiddenGC", () => _gc.Update(loading, settling, now), () => { var g = _gc; _gc = null; g.Close(); });
             if (_getMissing != null) Run("GetMissing", () => { if (started) _getMissing.OnLoadStart(); if (ended) _getMissing.OnLoadEnd(now); _getMissing.Update(loading, now, _autosave != null && _autosave.RecoveryLoadPending); }, () => { var g = _getMissing; _getMissing = null; g.Close(); });
             try { LoadStatus.Publish(sc, loading, settling, _gc != null && _gc.Holding); } catch { }
+        }
+
+        // VaM's own start scene: SuperController.StartScene loads it in Play mode and clears its name at once
+        internal static bool OwnStartScene(SuperController sc) { return string.IsNullOrEmpty(sc.LoadedSceneName) && sc.gameMode == SuperController.GameMode.Play; }
+
+        // VaM has started and waits for no answer (first start, moving old files, removing old folders): a load would close that question
+        internal static bool VamReady(SuperController sc)
+        {
+            return sc.assetManagerReady && (UserPreferences.singleton == null || !UserPreferences.singleton.firstTimeUser)
+                && (sc.migratePathsPanel == null || !sc.migratePathsPanel.gameObject.activeInHierarchy) && (sc.obsoletePathsPanel == null || !sc.obsoletePathsPanel.gameObject.activeInHierarchy);
         }
 
         private void StopCalm()

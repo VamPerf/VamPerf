@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using VamPerf.Stability;
 
@@ -18,6 +19,13 @@ internal static class Program
         PackageRefs.Add(d, id + ":/Custom/x.vam");
         foreach (var r in d.Values) return r;
         throw new Exception("not parsed: " + id);
+    }
+
+    private static void InTempFolder(Action<string> body)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "VamPerfTest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try { body(dir); } finally { Directory.Delete(dir, true); }
     }
 
     private static int Main()
@@ -154,13 +162,19 @@ internal static class Program
         Test("Recovery_TmpFiles", () =>
         {
             var files = new List<SlotFile> {
-                new SlotFile { Slot = 1, TimeTicks = 10, Complete = true }, new SlotFile { Slot = 1, IsTmp = true, TimeTicks = 20, Complete = true },   // unfinished write beside its slot
-                new SlotFile { Slot = 2, IsTmp = true, TimeTicks = 30, Complete = true },                                                                // cut between delete and rename
-                new SlotFile { Slot = 3, IsTmp = true, TimeTicks = 40, Complete = false } };                                                             // cut-off write, slot gone
+                new SlotFile { Slot = 1, TimeTicks = 10, Complete = true }, new SlotFile { Slot = 1, IsTmp = true, TimeTicks = 20, Complete = true },   // cut between flush and rename: the .tmp is the newer save
+                new SlotFile { Slot = 2, IsTmp = true, TimeTicks = 30, Complete = true },                                                                // slot gone, new file whole
+                new SlotFile { Slot = 3, IsTmp = true, TimeTicks = 40, Complete = false },                                                               // cut-off write, slot gone
+                new SlotFile { Slot = 4, TimeTicks = 50, Complete = true }, new SlotFile { Slot = 4, IsTmp = true, TimeTicks = 60, Complete = false },   // cut-off write beside its slot
+                new SlotFile { Slot = 5, TimeTicks = 70, Complete = true }, new SlotFile { Slot = 5, IsTmp = true, TimeTicks = 65, Complete = true },    // older than its slot
+                new SlotFile { Slot = 6, TimeTicks = 90, Complete = false }, new SlotFile { Slot = 6, IsTmp = true, TimeTicks = 80, Complete = true } }; // the slot itself is damaged
             RecoveryPlan p = AutosaveRecovery.Plan(files, false, 0, 100, 1000);
-            Eq("1,3", string.Join(",", p.DeleteTmp.ConvertAll(x => x.ToString()).ToArray()), "deleted .tmp");
-            Eq("2", string.Join(",", p.RenameTmp.ConvertAll(x => x.ToString()).ToArray()), "renamed .tmp");
+            Eq("3,4,5", string.Join(",", p.DeleteTmp.ConvertAll(x => x.ToString()).ToArray()), "deleted .tmp");
+            Eq("1,2,6", string.Join(",", p.RenameTmp.ConvertAll(x => x.ToString()).ToArray()), "renamed .tmp");
             Eq(0, p.RecoverSlot, "no marker = nothing to recover");
+            files.RemoveRange(2, files.Count - 2);
+            p = AutosaveRecovery.Plan(files, true, 5, 100, 1000);
+            Eq(1, p.RecoverSlot, "slot 1 is recovered"); Eq(20L, p.RecoverTicks, "with the newer content of its .tmp");
         });
         Test("Recovery_NewestCompleteSlotOfThatSession", () =>
         {
@@ -182,8 +196,71 @@ internal static class Program
             var files = new List<SlotFile> { new SlotFile { Slot = 1, TimeTicks = 120, Complete = true } };
             Eq(0, AutosaveRecovery.Plan(files, false, 100, 200, 1000).RecoverSlot, "no marker");
             Eq(0, AutosaveRecovery.Plan(files, true, 0, 200, 1000).RecoverSlot, "marker time unreadable: never 'any autosave'");
-            Eq(0, AutosaveRecovery.Plan(files, true, 100, 5000, 1000).RecoverSlot, "marker older than the limit");
-            Eq(1, AutosaveRecovery.Plan(files, true, 100, 200, 1000).RecoverSlot, "fresh marker");
+            RecoveryPlan old = AutosaveRecovery.Plan(files, true, 100, 5000, 1000);
+            Eq(1, old.RecoverSlot, "marker older than the limit: the work is still kept"); Eq(true, old.TooOld, "but not loaded by itself");
+            RecoveryPlan fresh = AutosaveRecovery.Plan(files, true, 100, 200, 1000);
+            Eq(1, fresh.RecoverSlot, "fresh marker"); Eq(false, fresh.TooOld, "fresh marker may load");
+        });
+        Test("SafeFile_ReplacesInOneStep", () => InTempFolder(dir =>
+        {
+            string f = Path.Combine(dir, "autosave_1.json");
+            SafeFile.Save(f, Encoding.ASCII.GetBytes("{1}"));
+            Eq("{1}", File.ReadAllText(f), "new file");
+            SafeFile.Save(f, Encoding.ASCII.GetBytes("{2}"));
+            Eq("{2}", File.ReadAllText(f), "replaced"); Eq(false, File.Exists(f + ".tmp"), "no .tmp left");
+        }));
+        Test("SafeFile_FailedRenameLosesNothing", () => InTempFolder(dir =>
+        {
+            string f = Path.Combine(dir, "autosave_1.json");
+            File.WriteAllText(f, "{old}");
+            bool threw = false;
+            // another program (a virus scanner) holds the old file, then the new one, and does not let it be renamed
+            using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                try { SafeFile.Save(f, Encoding.ASCII.GetBytes("{new}")); } catch (IOException) { threw = true; }
+            Eq(true, threw, "reported"); Eq("{old}", File.ReadAllText(f), "the old save");
+            Eq("{new}", File.Exists(f + ".tmp") ? File.ReadAllText(f + ".tmp") : "gone", "the finished new save");
+            threw = false;
+            using (new FileStream(f + ".tmp", FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                try { SafeFile.Replace(f + ".tmp", f); } catch (IOException) { threw = true; }
+            Eq(true, threw, "reported (new file held)"); Eq("{old}", File.Exists(f) ? File.ReadAllText(f) : "gone", "the old save (new file held)");
+            SafeFile.Replace(f + ".tmp", f);
+            Eq("{new}", File.ReadAllText(f), "later the rename works");
+        }));
+        Test("SafeFile_FailedWriteLeavesTheOldFile", () => InTempFolder(dir =>
+        {
+            string f = Path.Combine(dir, "autosave_1.json");
+            File.WriteAllText(f, "{old}");
+            bool threw = false;
+            using (new FileStream(f + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+                try { SafeFile.Save(f, new byte[3]); } catch (IOException) { threw = true; }
+            Eq(true, threw, "reported"); Eq("{old}", File.ReadAllText(f), "the old save");
+        }));
+        Test("StartGate_AfterVamsOwnStartScene", () =>
+        {
+            var g = new StartGate();
+            Eq(false, g.Step(false, false, true, 1, 0f), "VaM is up");
+            Eq(false, g.Step(true, true, false, 4, 0.1f), "its own start scene loads");
+            Eq(false, g.Step(false, true, true, 200, 13f), "the load has ended");
+            Eq(false, g.Step(false, true, true, 260, 14f), "60 frames, but not 1.5 s");
+            Eq(true, g.Step(false, true, true, 400, 14.5f), "60 frames and 1.5 s"); Eq(false, g.Dropped, "not dropped");
+        });
+        Test("StartGate_StartScreenLoadsNothing", () =>
+        {
+            var g = new StartGate();
+            Eq(false, g.Step(false, false, false, 1, 0f), "VaM is not ready yet, or asks something");
+            Eq(false, g.Step(false, false, false, 900, 60f), "however long that takes");
+            Eq(false, g.Step(false, false, true, 901, 60.1f), "the start screen is up");
+            Eq(true, g.Step(false, false, true, 1200, 61.6f), "no load comes: ours starts by itself");
+        });
+        Test("StartGate_AnyOtherLoadWins", () =>
+        {
+            var g = new StartGate();
+            Eq(false, g.Step(false, false, true, 1, 0f), "the start screen is up");
+            Eq(false, g.Step(true, false, false, 20, 0.5f), "the user opens a scene"); Eq(true, g.Dropped, "first load is the user's: dropped");
+            Eq(false, g.Step(false, false, true, 900, 60f), "never loads over it");
+            g = new StartGate();
+            g.Step(true, true, false, 4, 0.1f); g.Step(false, true, true, 200, 13f);
+            Eq(false, g.Step(true, true, false, 210, 13.2f), "a second load right after the start scene"); Eq(true, g.Dropped, "is the user's, whatever it looks like");
         });
 
         Test("StartScene_Request", () =>

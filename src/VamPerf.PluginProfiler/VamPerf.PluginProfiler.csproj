@@ -23,6 +23,10 @@
     <Reference Include="$(ManagedDir)\SteamVR.dll" Private="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\AtomScripts.cs" Link="AtomScripts.cs" />
+  </ItemGroup>
+
   <!-- After build: copy our DLL into the dev install's BepInEx plugins folder (-p:NoDeploy=true to skip) -->
   <Target Name="DeployToVam" AfterTargets="Build" Condition="Exists('$(VamPath)\BepInEx\plugins') And '$(NoDeploy)' != 'true'">
     <MakeDir Directories="$(VamPath)\BepInEx\plugins\VamPerf" />

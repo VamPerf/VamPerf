@@ -197,7 +197,7 @@ namespace VamPerf.Profiler
 
         public static Camera EyeCamera()
         {
-            foreach (var c in Camera.allCameras) if (c.enabled && c.stereoTargetEye != StereoTargetEyeMask.None) return c;
+            foreach (var c in Camera.allCameras) if (c.enabled && c.cullingMask != 0 && c.stereoTargetEye != StereoTargetEyeMask.None) return c; // DLSS's output camera draws nothing (cullingMask 0): its copies were black
             return Camera.main;
         }
 

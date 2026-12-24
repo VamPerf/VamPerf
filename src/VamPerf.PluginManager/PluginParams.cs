@@ -54,8 +54,7 @@ namespace VamPerf.PluginManager
 
         private void ParamsTick(float now)
         {
-            if (SuperController.singleton != null && SuperController.singleton.isLoading) _sawLoading = true;
-            else if (_scan != null && !_scanStarted && now > 90f) { _scanStarted = true; StartCoroutine(ScanAll(_scan)); } // no start scene at all
+            if (_scan != null && !_scanStarted && now > 90f) { _scanStarted = true; StartCoroutine(ScanAll(_scan)); } // no start scene at all
             if (_dumpAt > 0f && now >= _dumpAt) { _dumpAt = -1f; try { DumpParams(); } catch (Exception e) { Logger.LogWarning("PluginManager: parameters not written: " + e.Message); } }
         }
 

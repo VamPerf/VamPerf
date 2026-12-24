@@ -35,7 +35,7 @@ namespace VamPerf.Profiler
         private static List<AccessTools.FieldRef<DAZCharacterRun, float>> _fields;
         private static List<string> _names;
         private static DAZCharacterRun[] _runs = new DAZCharacterRun[0];
-        private static float _start = -1f, _end, _nextFind;
+        private static float _start = -1f, _end, _findAt;
         private static readonly List<float> FrameMs = new List<float>(8192);
         private static readonly List<int> PhysicsSteps = new List<int>(8192);
         private static List<float>[] _values; // [field] -> per frame, summed over all Persons
@@ -64,7 +64,7 @@ namespace VamPerf.Profiler
             FrameMs.Clear(); PhysicsSteps.Clear(); PerPerson.Clear();
             _values = new List<float>[_fields.Count];
             for (int i = 0; i < _values.Length; i++) _values[i] = new List<float>(8192);
-            _nextFind = 0;
+            _findAt = _start - 1f;
         }
 
         public static void OnFixedUpdate() { _fixedThisFrame++; }
@@ -75,9 +75,10 @@ namespace VamPerf.Profiler
             _fixedThisFrame = 0;
             if (_start < 0) return;
             float now = Time.realtimeSinceStartup;
+            // once, just before the window: the search walks the whole scene (30-96 ms) and, repeated inside it, was a fake 2 s hitch; Persons added later are not counted
+            if (now >= _findAt) { _runs = UnityEngine.Object.FindObjectsOfType<DAZCharacterRun>(); _findAt = float.MaxValue; }
             if (now < _start) return;
             if (now > _end) { Write(); _start = -1f; return; }
-            if (now >= _nextFind) { _runs = UnityEngine.Object.FindObjectsOfType<DAZCharacterRun>(); _nextFind = now + 2f; }
             FrameMs.Add(Time.unscaledDeltaTime * 1000f);
             PhysicsSteps.Add(steps);
             for (int i = 0; i < _fields.Count; i++)

@@ -21,7 +21,8 @@ namespace VamPerf.PersonLOD
     /// The box is set right before VaM queues its draw calls (prefix on DAZSkinV2.DrawMeshGPU / DrawMesh and
     /// DAZSkinWrap.DrawMeshGPU / DrawMesh: Graphics.DrawMesh takes the mesh bounds at the call) and, for simulated hair,
     /// right after HairRender.Dispatch (VaM sets its own box there every frame). Items VaM draws "from a bone" already get
-    /// a small box from VaM and are left alone. Runtime only: just Mesh.bounds of VaM's runtime meshes changes; VaM's own
+    /// a small box from VaM and are left alone, and so is simulated clothing that may detach (it can lie far from the Person).
+    /// Runtime only: just Mesh.bounds of VaM's runtime meshes changes; VaM's own
     /// value (saved at the first touch) goes back when the part is switched off or the plugin is destroyed.
     /// Verified (light-room scene + Scene B): regions 1.00 with the boxes on VaM's skin and on ours.
     /// </summary>
@@ -33,15 +34,17 @@ namespace VamPerf.PersonLOD
 
         // the rig a mesh belongs to is read at every draw, never remembered: VaM re-assigns DAZSkinWrap.skin and the
         // selected character (also to placeholder characters that sit unposed at the origin)
-        private sealed class Entry { public Mesh Mesh; public Bounds Original; public DAZCharacterSelector Selector; public bool Looked; public int Frame = -1; public bool OwnBounds; }
+        private sealed class Entry { public Mesh Mesh; public Bounds Original; public DAZCharacterSelector Selector; public bool Looked; public int Frame = -1; public bool OwnBounds; public ClothSimControl[] Sims; }
         private sealed class BoneBox { public Transform[] Bones; public Transform Root; public int Frame = -1; public Vector3 Min, Max; public float Scale = 1f; public bool Valid; }
         private static readonly Dictionary<DAZSkinV2, Entry> Skins = new Dictionary<DAZSkinV2, Entry>();
         private static readonly Dictionary<DAZSkinWrap, Entry> Wraps = new Dictionary<DAZSkinWrap, Entry>();
         private static readonly Dictionary<HairRender, Entry> Hairs = new Dictionary<HairRender, Entry>();
         private static readonly Dictionary<DAZBones, BoneBox> Boxes = new Dictionary<DAZBones, BoneBox>();
-        private static FieldInfo _hairMesh, _wrapMesh;
+        private static FieldInfo _hairMesh, _wrapMesh, _simEnabled, _allowDetach;
         private static ManualLogSource _log;
         private static bool _failed;
+        public static bool Failed { get { return _failed; } }
+        public static VamPerf.Shared.ModuleStatus Status;
 
         /// <summary>Patches VaM's draw methods (signature-checked). The prefixes do nothing while the part is off.</summary>
         public static void Install(Harmony harmony, ManualLogSource log)
@@ -49,6 +52,8 @@ namespace VamPerf.PersonLOD
             _log = log;
             _wrapMesh = AccessTools.Field(typeof(DAZSkinWrap), "mesh");
             _hairMesh = AccessTools.Field(typeof(HairRender), "mesh");
+            _simEnabled = AccessTools.Field(typeof(ClothSimControl), "simEnabledJSON");
+            _allowDetach = AccessTools.Field(typeof(ClothSimControl), "allowDetachJSON");
             int n = 0;
             n += Patch(harmony, typeof(DAZSkinV2), "DrawMeshGPU", Type.EmptyTypes, nameof(PreSkin), false);
             n += Patch(harmony, typeof(DAZSkinV2), "DrawMesh", Type.EmptyTypes, nameof(PreSkin), false);
@@ -164,10 +169,18 @@ namespace VamPerf.PersonLOD
                     if (mesh == null || __instance.skin == null || __instance.skin.root == null) return;
                     // items VaM draws "from a bone" get VaM's own small box inside its draw method: leave those alone
                     e = new Entry { Mesh = mesh, Original = mesh.bounds, OwnBounds = __instance.dazMesh != null && __instance.dazMesh.drawFromBone != null };
+                    var item = __instance.GetComponentInParent<DAZClothingItem>();
+                    e.Sims = item != null ? item.GetComponentsInChildren<ClothSimControl>(true) : new ClothSimControl[0];
                     Wraps[__instance] = e;
                 }
                 int frame = Time.frameCount;
                 if (e.Frame == frame || e.Mesh == null || e.OwnBounds) return;
+                if (MayDetach(e.Sims))
+                {
+                    // for good: what has come off stays off when the user switches detaching off again
+                    e.OwnBounds = true; e.Frame = -1; e.Mesh.bounds = e.Original;
+                    return;
+                }
                 // the skin this item follows right now (it is drawn where that skin's rig is)
                 var skin = __instance.skin;
                 Bounds world;
@@ -177,6 +190,16 @@ namespace VamPerf.PersonLOD
             }
             catch (Exception ex) { Fail(ex); }
         }
+
+        // is any cloth simulation of this item running with VaM's "allowDetach" on (not readable = assume so)
+        private static bool MayDetach(ClothSimControl[] sims)
+        {
+            foreach (var s in sims)
+                if (s != null && (_simEnabled == null || _allowDetach == null || (IsOn(_simEnabled, s) && IsOn(_allowDetach, s)))) return true;
+            return false;
+        }
+
+        private static bool IsOn(FieldInfo field, ClothSimControl sim) { var j = field.GetValue(sim) as JSONStorableBool; return j != null && j.val; }
 
         // simulated hair: a MeshRenderer whose mesh gets VaM's box (stored in the hair asset, 20 km) in every
         // HairRender.Dispatch; right after that it gets the Person's box, in the renderer's own space
@@ -240,6 +263,13 @@ namespace VamPerf.PersonLOD
             try { RestoreAll(); } catch { }
             try { TessDistance.RestoreAll(); } catch { }
             try { HairLod.RestoreAll(); } catch { }
+            if (Status == null) return;
+            string why = "Stopped for this session after an error, VaM's own values are back: " + ex.Message;
+            if (On) Status.Part("TightBounds", VamPerf.Shared.ModuleStatus.Failed, why);
+            if (TessDistance.On) Status.Part("TessellationByDistance", VamPerf.Shared.ModuleStatus.Failed, why);
+            if (HairLod.On) Status.Part("HairLOD", VamPerf.Shared.ModuleStatus.Failed, why);
+            if (SmoothPlain.On) Status.Part("SmoothPlainZones", VamPerf.Shared.ModuleStatus.Failed, why);
+            Status.Set(VamPerf.Shared.ModuleStatus.Failed, why);
         }
 
         /// <summary>VaM's own bounds back on every mesh we touched (part switched off, plugin destroyed).</summary>

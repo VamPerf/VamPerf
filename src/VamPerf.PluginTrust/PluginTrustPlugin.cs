@@ -37,12 +37,13 @@ namespace VamPerf.PluginTrust
         {
             public string Prompt, Uid;
             public UserActionCallback Confirm, AutoConfirm, ConfirmSticky, Deny, AutoDeny, DenySticky;
+            public MVRPlugin Plugin; // the plugin that asks (null = not found: never counted as removed)
         }
 
         private static PluginTrustPlugin _inst;
         private static bool _bypass;
         private static MethodInfo _userConfirm;
-        private static FieldInfo _activePanels;
+        private static FieldInfo _activePanels, _askedBy, _managerPlugins;
 
         private readonly TrustQueue<Req> _queue = new TrustQueue<Req>();
         private readonly List<KeyValuePair<Req, TrustAction>> _deferred = new List<KeyValuePair<Req, TrustAction>>();
@@ -106,6 +107,7 @@ namespace VamPerf.PluginTrust
             var cb = typeof(UserActionCallback);
             _userConfirm = Compat.Find(Logger, typeof(FileManager), "UserConfirm", typeof(void), typeof(string), cb, cb, cb, cb, cb, cb);
             _activePanels = AccessTools.Field(typeof(FileManager), "activeUserConfirmPanels");
+            _askedBy = AccessTools.Field(typeof(MVRPlugin), "userConfirmDenyCompleteCallback"); _managerPlugins = AccessTools.Field(typeof(MVRPluginManager), "plugins");
             if (_userConfirm == null || _activePanels == null) { Logger.LogWarning("PluginTrust: VaM's prompt method not found as expected: VaM's own prompts stay"); return; }
             _harmony = new Harmony(Guid);
             _harmony.Patch(_userConfirm, new HarmonyMethod(typeof(PluginTrustPlugin).GetMethod(nameof(UserConfirmPrefix), BindingFlags.Static | BindingFlags.NonPublic)));
@@ -127,7 +129,7 @@ namespace VamPerf.PluginTrust
             {
                 string uid = TrustQueue<Req>.UidFromPrompt(prompt);
                 if (uid == null) return true;
-                req = new Req { Prompt = prompt, Uid = uid, Confirm = confirmCallback, AutoConfirm = autoConfirmCallback, ConfirmSticky = confirmStickyCallback, Deny = denyCallback, AutoDeny = autoDenyCallback, DenySticky = denyStickyCallback };
+                req = new Req { Prompt = prompt, Uid = uid, Confirm = confirmCallback, AutoConfirm = autoConfirmCallback, ConfirmSticky = confirmStickyCallback, Deny = denyCallback, AutoDeny = autoDenyCallback, DenySticky = denyStickyCallback, Plugin = PluginOf(confirmCallback) };
                 var a = _inst._queue.OnRequest(uid, req, Time.realtimeSinceStartup);
                 if (a == TrustAction.Ask)
                 {
@@ -172,6 +174,9 @@ namespace VamPerf.PluginTrust
             if (!loading && _wasLoading) _queue.LoadEnded(); // no decision outlives its load
             _wasLoading = loading;
             if (_trustAllFile.Value && !loading && PackagesKnown()) { _trustAllFile.Value = false; TrustAll(); }
+            // another scene was loaded while they waited: their plugins are gone, the questions too
+            int gone = _queue.Pending.RemoveAll(p => Gone(p.Value));
+            if (gone > 0) Logger.LogInfo("PluginTrust: " + gone + " waiting request(s) dropped: their plugins were removed");
             while (_testNext < _testAnswers.Count && Time.realtimeSinceStartup - _loadAt >= _testAnswers[_testNext].Key)
             {
                 var a = _testAnswers[_testNext++].Value;
@@ -199,6 +204,7 @@ namespace VamPerf.PluginTrust
                 if (waiting > 0 && _panel != null) RefreshPanel();
             }
             if (waiting == 0 && _panel != null) ClosePanel();
+            if (_panel != null) _shownList.Show(_panelToken, Time.frameCount, Time.realtimeSinceStartup); // counts its time on screen
             // an answer given in SmartLoading's loading screen (its own process: clickable while VaM is frozen): "AllowOnce@<token>"
             var answer = AppDomain.CurrentDomain.GetData(AnswerChannel) as string;
             if (answer != null)
@@ -256,6 +262,7 @@ namespace VamPerf.PluginTrust
         // VaM's own callbacks: This Time / Always (VaM writes its per-package preference) / its own panel
         private void Apply(Req r, TrustAction a)
         {
+            if (Gone(r)) { Logger.LogInfo("PluginTrust: no answer for " + r.Uid + ": its plugin was removed meanwhile"); return; }
             // VaM's "auto confirm same prompt" walks this set; a failure here must not stop the answer itself
             try { if (_activePanels.GetValue(FileManager.singleton) == null) _activePanels.SetValue(FileManager.singleton, new HashSet<UserConfirmPanel>()); }
             catch (Exception e) { Logger.LogWarning("PluginTrust: VaM's confirm set not ready: " + e.Message); }
@@ -282,6 +289,27 @@ namespace VamPerf.PluginTrust
                     if (vp != null) Logger.LogInfo("PluginTrust: VaM's preference for " + r.Uid + " now: plugins always enabled " + vp.PluginsAlwaysEnabled + ", always disabled " + vp.PluginsAlwaysDisabled);
                 }
                 catch (Exception) { }
+        }
+
+        // VaM's callback is a closure of MVRPlugin.UserConfirm: its only field of that type is the plugin that asks
+        private static MVRPlugin PluginOf(UserActionCallback c)
+        {
+            object t = c?.Target;
+            if (t != null)
+                foreach (var f in t.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    if (f.FieldType == typeof(MVRPlugin)) return (MVRPlugin)f.GetValue(t);
+            return null;
+        }
+
+        // removed from its manager, or the manager's atom is gone: VaM's callback does not check that and would still start the
+        // plugin (CoreControl and reused Persons keep their manager in the next scene). Anything unknown = not gone
+        private static bool Gone(Req r)
+        {
+            if (r.Plugin == null || _askedBy == null || _managerPlugins == null) return false;
+            var m = (_askedBy.GetValue(r.Plugin) as Delegate)?.Target as MVRPluginManager;
+            if (ReferenceEquals(m, null)) return false;
+            var l = _managerPlugins.GetValue(m) as List<MVRPlugin>;
+            return m == null || l != null && !l.Contains(r.Plugin);
         }
 
         // ---- the list: VaM's own confirm panel (its look, its world-space confirm canvas, clickable), relabelled ----
@@ -372,6 +400,7 @@ namespace VamPerf.PluginTrust
         {
             if (_panel != null) Destroy(_panel.gameObject);
             _panel = null; _panelText = null;
+            _shownList.Clear();
             if (_flag != null) { _flag.Raise(); _flag = null; }
         }
 

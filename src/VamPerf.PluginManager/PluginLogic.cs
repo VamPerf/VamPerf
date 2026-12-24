@@ -329,6 +329,43 @@ namespace VamPerf.PluginManager
         {
             return longer.Length > end.Length && longer.EndsWith(end, StringComparison.OrdinalIgnoreCase) && longer[longer.Length - end.Length - 1] == '/';
         }
+
+        /// <summary>A scene file VaM wrote to its end (VaM only logs a failed save); null = no file.</summary>
+        public static bool WholeScene(string text)
+        {
+            string t = (text ?? "").Trim();
+            return t.StartsWith("{", StringComparison.Ordinal) && t.EndsWith("}", StringComparison.Ordinal);
+        }
+
+        /// <summary>"plugin#N" of a plugin's storable id "plugin#N_Class"; null = another storable.</summary>
+        public static string PluginKey(string storable)
+        {
+            int u = (storable ?? "").IndexOf('_');
+            return u > 0 && storable.StartsWith("plugin#", StringComparison.Ordinal) ? storable.Substring(0, u) : null;
+        }
+    }
+
+    /// <summary>The plugin behind the number the hub's scene file gives it. VaM numbers the running plugins itself (a kit added
+    /// after the load takes the next numbers, a merge renumbers them all), so the hub's "plugin#1" can be another plugin there.</summary>
+    public sealed class HubPlugins<TManager, TPlugin> where TPlugin : class
+    {
+        private readonly Dictionary<TManager, Dictionary<string, TPlugin>> _known = new Dictionary<TManager, Dictionary<string, TPlugin>>();
+
+        public void Clear() { _known.Clear(); }
+
+        public void Add(TManager manager, string key, TPlugin plugin)
+        {
+            Dictionary<string, TPlugin> d;
+            if (!_known.TryGetValue(manager, out d)) _known[manager] = d = new Dictionary<string, TPlugin>();
+            d[key] = plugin;
+        }
+
+        /// <summary>null = the hub's scene has no such plugin, or it no longer runs.</summary>
+        public TPlugin Find(TManager manager, string key, ICollection<TPlugin> running)
+        {
+            Dictionary<string, TPlugin> d; TPlugin p;
+            return running != null && _known.TryGetValue(manager, out d) && d.TryGetValue(key, out p) && running.Contains(p) ? p : null;
+        }
     }
 
     /// <summary>Parameter values as VaM writes them in scenes and presets (invariant numbers, colours as "h,s,v").</summary>

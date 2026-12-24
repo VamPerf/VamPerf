@@ -189,55 +189,32 @@ namespace VamPerf.Profiler
             if (Alloc) { long d = GC.GetTotalMemory(false) - __state.Heap; if (d > 0) _bytes[id] += d; } // < 0 = a collection ran inside: left out
         }
 
-        private static readonly Dictionary<IntPtr, int> CastShadowsArg = new Dictionary<IntPtr, int>();
-
-        private static void DrawMeshPre(object[] __args, MethodBase __originalMethod)
+        // never object[] __args here: it made ~365 B of garbage per call, also while not recording, and was taken for Unity's own
+        private static void DrawMeshPre(Mesh mesh, Material material, int submeshIndex, ShadowCastingMode castShadows)
         {
             if (!Recording) return;
             _drawMesh++;
-            var key = __originalMethod.MethodHandle.Value;
-            if (!CastShadowsArg.TryGetValue(key, out int i))
-            {
-                i = -1;
-                var ps = __originalMethod.GetParameters();
-                for (int k = 0; k < ps.Length; k++) if (ps[k].Name == "castShadows") i = k;
-                CastShadowsArg[key] = i;
-            }
-            bool casts;
-            if (i < 0) casts = true; // overloads without the parameter cast shadows by default
-            else { var a = __args[i]; casts = a is bool b && b || a is ShadowCastingMode s && s != ShadowCastingMode.Off; }
+            bool casts = castShadows != ShadowCastingMode.Off;
             if (casts) _drawMeshShadow++;
-            SurveyMaterial(__args, __originalMethod, casts);
+            SurveyMaterial(mesh, material, submeshIndex, casts);
         }
 
         // ---- per-material survey (SmartShadows part 1): which submeshes go into the shadow maps, how heavy ----
         private sealed class MatStat { public long Calls, ShadowCalls, Tris, ShadowTris; }
         private static readonly Dictionary<string, MatStat> MatStats = new Dictionary<string, MatStat>();
-        private static readonly Dictionary<IntPtr, int[]> ArgIdx = new Dictionary<IntPtr, int[]>(); // mesh, material, submeshIndex
+        private static readonly Dictionary<int, MatStat> MatById = new Dictionary<int, MatStat>(); // instance id -> its name's row: Material.name makes a string per read
 
-        private static void SurveyMaterial(object[] args, MethodBase m, bool casts)
+        private static void SurveyMaterial(Mesh mesh, Material mat, int sub, bool casts)
         {
-            var key = m.MethodHandle.Value;
-            if (!ArgIdx.TryGetValue(key, out var idx))
-            {
-                idx = new[] { -1, -1, -1 };
-                var ps = m.GetParameters();
-                for (int k = 0; k < ps.Length; k++)
-                {
-                    if (ps[k].Name == "mesh") idx[0] = k;
-                    else if (ps[k].Name == "material") idx[1] = k;
-                    else if (ps[k].Name == "submeshIndex") idx[2] = k;
-                }
-                ArgIdx[key] = idx;
-            }
-            if (idx[0] < 0 || idx[1] < 0) return;
-            var mesh = args[idx[0]] as Mesh;
-            var mat = args[idx[1]] as Material;
             if (mesh == null || mat == null) return;
-            int sub = idx[2] >= 0 ? (int)args[idx[2]] : 0;
             long tris = sub < mesh.subMeshCount ? (long)mesh.GetIndexCount(sub) / 3 : 0;
-            string name = mat.name.Replace(" (Instance)", "");
-            if (!MatStats.TryGetValue(name, out var st)) MatStats[name] = st = new MatStat();
+            int id = mat.GetInstanceID();
+            if (!MatById.TryGetValue(id, out var st))
+            {
+                string name = mat.name.Replace(" (Instance)", "");
+                if (!MatStats.TryGetValue(name, out st)) MatStats[name] = st = new MatStat();
+                MatById[id] = st;
+            }
             st.Calls++; st.Tris += tris;
             if (casts) { st.ShadowCalls++; st.ShadowTris += tris; }
         }
@@ -374,7 +351,7 @@ namespace VamPerf.Profiler
                         st.Calls == 0 ? 0 : (double)st.Tris / st.Calls, (double)st.ShadowTris / n));
                 }
             }
-            Frames.Clear(); SceneSamples.Clear(); CamNames.Clear(); MatStats.Clear();
+            Frames.Clear(); SceneSamples.Clear(); CamNames.Clear(); MatStats.Clear(); MatById.Clear();
             FramePhases.Log("FrameDetail written (" + n + " frames)");
         }
 

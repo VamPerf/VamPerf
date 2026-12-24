@@ -94,16 +94,15 @@ namespace VamPerf.SmartShadows
 
         private void Find()
         {
-            var seen = new HashSet<int>();
             foreach (var l in UnityEngine.Object.FindObjectsOfType<Light>())
             {
                 if (l == null || l.GetComponentInParent<Atom>() == null) continue; // scene lights only (inside atoms)
                 int id = l.GetInstanceID();
-                seen.Add(id);
                 if (!_lights.ContainsKey(id)) { var adj = l.GetComponent<AdjustLightV2>(); _lights[id] = new Tracked { L = l, Wanted = l.shadows, Adj = adj, On = adj != null ? adj.GetBoolJSONParam("shadowsOn") : null }; }
             }
+            // only destroyed ones: a light that is switched off is not found above, but still carries our value
             var gone = new List<int>();
-            foreach (var kv in _lights) if (!seen.Contains(kv.Key) || kv.Value.L == null) gone.Add(kv.Key);
+            foreach (var kv in _lights) if (kv.Value.L == null) gone.Add(kv.Key);
             foreach (var id in gone) _lights.Remove(id);
         }
 

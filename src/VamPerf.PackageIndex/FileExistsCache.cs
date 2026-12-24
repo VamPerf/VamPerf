@@ -10,6 +10,8 @@ namespace VamPerf.PackageIndex
     /// <summary>
     /// ~99k FileManager.FileExists calls per Scene A load, almost all misses that hit the disk: DAZMorph.Init looks
     /// for favorites/*.fav per morph, DAZDynamicItem.isHidden for a .hide file per clothing/hair item.
+    /// Only .fav / .hide / .prefs paths are remembered: VaM writes those through FileManager; it writes other files
+    /// (its video and texture caches) directly, which no invalidation point sees.
     /// Answers are remembered only while a scene is loading (SuperController.isLoading) and dropped when it ends,
     /// on every FileManager write/delete/move/copy/create, and on package-index changes.
     /// shortcut: a plugin write that waits for a user confirm dialog during a load isn't seen until the load ends;
@@ -88,6 +90,7 @@ namespace VamPerf.PackageIndex
                     }
                 return true;
             }
+            if (!path.EndsWith(".fav", StringComparison.Ordinal) && !path.EndsWith(".hide", StringComparison.Ordinal) && !path.EndsWith(".prefs", StringComparison.Ordinal)) return true;
             string key = (onlySystemFiles ? "1|" : "0|") + path;
             bool known, answer;
             int gen;

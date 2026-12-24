@@ -168,13 +168,52 @@ internal static class Program
             var s = new ShownList();
             s.Show(1, 10, 0.0);
             Eq(-1, s.ForClick(10, 0.2), "first list, just shown: no answer yet");
+            s.Show(1, 11, 0.02);                      // the next frame: it is drawn now
             Eq(1, s.ForClick(12, 0.6), "first list, 2 frames + 0.5 s");
             s.Show(2, 20, 5.0);                       // B arrived during a frozen frame: the panel changed
             Eq(1, s.ForClick(21, 5.1), "the click was aimed at the list that was on screen");
+            s.Show(2, 21, 5.05);
             Eq(1, s.ForClick(22, 5.3), "two frames but under 0.5 s: still the old list");
             Eq(2, s.ForClick(22, 5.6), "new list on screen long enough");
             s.Show(2, 30, 9.0);
             Eq(2, s.ForClick(30, 9.0), "the same list again changes nothing");
+        });
+        // a click never answers a list the user has not seen
+        Test("ShownList_ClosedPanel_NextListNeedsItsOwnTimeOnScreen", () =>
+        {
+            var q = new TrustQueue<int>(); var s = new ShownList(); string[] sh;
+            q.NewLoad(); q.OnRequest("A.a.1", 1); int t = q.Publish(out sh); s.Show(t, 10, 0.0); s.Show(t, 11, 0.02);
+            Eq(1, q.Decide(TrustAction.DenyOnce, s.ForClick(60, 5.0)).Count, "load 1: A denied");
+            s.Clear(); q.LoadEnded();
+            q.NewLoad(); q.OnRequest("A.a.1", 2); t = q.Publish(out sh); s.Show(t, 900, 60.0); s.Show(t, 901, 60.02);
+            Eq(-1, s.ForClick(902, 60.1), "load 2: just shown, ignored");
+            Eq(1, q.Decide(TrustAction.AllowOnce, s.ForClick(930, 60.6)).Count, "on screen long enough: answered");
+        });
+        Test("ShownList_ListsReplacedBeforeTheyWereSeen_AreNeverAnswered", () =>
+        {
+            var s = new ShownList();
+            s.Show(1, 10, 0.0); s.Show(2, 10, 0.1); s.Show(3, 10, 0.2); // A, A+B, A+B+C asked in one frozen frame
+            Eq(-1, s.ForClick(11, 0.3), "no list was on screen before");
+            s.Show(3, 11, 0.3);
+            Eq(3, s.ForClick(40, 0.9), "the list on screen");
+            s.Show(4, 50, 2.0); s.Show(5, 50, 2.1);
+            Eq(3, s.ForClick(51, 2.2), "list 4 was never seen: the click was aimed at list 3");
+        });
+        Test("ShownList_AFreezeBeforeTheListIsDrawnDoesNotCount", () =>
+        {
+            var s = new ShownList();
+            s.Show(1, 10, 0.0); s.Show(1, 11, 4.0);   // asked at the start of a 4 s frame: drawn at its end
+            Eq(-1, s.ForClick(12, 4.02), "seen for 20 ms");
+            Eq(1, s.ForClick(40, 4.5), "seen for 0.5 s");
+        });
+        Test("Answer_AnAnsweredListIsUsedUp", () =>
+        {
+            var q = new TrustQueue<int>(); string[] sh;
+            q.OnRequest("A.a.1", 1); int t = q.Publish(out sh);
+            q.Decide(TrustAction.DenyOnce, t);
+            q.OnRequest("A.a.1", 2); // asked again after the answer
+            Eq(0, q.Decide(TrustAction.AllowAlways, t).Count, "a second click on the answered list");
+            Eq(true, q.Publish(out sh) != t, "a new question is a new list");
         });
         // the test hooks never answer with a remembered ("Always") action
         Test("TestHook_RefusesRememberedActions", () =>

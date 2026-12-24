@@ -46,8 +46,6 @@ namespace VamPerf.CpuBoost
 
         public void Apply(Harmony h)
         {
-            // the prefix replaces VaM's whole method; a replaced Assembly-CSharp (MisIV) may have changed it, so stand down
-            if (!VamPerf.PackageIndex.Compat.IsVanilla) { _log.LogInfo("CpuBoost GpuColliderFeed stands down: Assembly-CSharp is not vanilla (MisIV?), VaM's own collider feed runs"); return; }
             var m = AccessTools.Method(typeof(GPUCollidersManager), "ComputeColliders");
             if (m == null || m.GetParameters().Length != 0) throw new Exception("GPUCollidersManager.ComputeColliders not as expected");
             _consumers = AccessTools.FieldRefAccess<GPUCollidersManager, List<GPUCollidersConsumer>>("consumers");
@@ -145,6 +143,7 @@ namespace VamPerf.CpuBoost
             {
                 On = false;
                 _log.LogError("CpuBoost GpuColliderFeed stopped for this session (VaM's own method from now on): " + ex.Message);
+                CpuBoostPlugin.Stopped("GpuColliderFeed", ex);
                 return true;
             }
         }

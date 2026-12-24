@@ -120,13 +120,18 @@ namespace VamPerf.RealismStack
         private int _pruneAt;
         private RenderTargetIdentifier[] _mrt;
 
+        private void OnPreCull() // before every OnPreRender: DLSS reads the reset there, in this same frame
+        {
+            if (!MV.On) return;
+            var pos = transform.position;
+            if (_hasPrevVP && (pos - _lastPos).sqrMagnitude > 1f) MV.Reset(); // a jump of over 1 m in one frame (teleport, scene load position)
+            _lastPos = pos;
+        }
+
         private void OnPreRender()
         {
             if (!MV.On || MV.Mat == null) { if (_cb != null) _cb.Clear(); return; } // MV.Fail mid-frame: the buffer must not replay old draws
             if (_cam == null) _cam = GetComponent<Camera>();
-            var pos = _cam.transform.position;
-            if (_hasPrevVP && (pos - _lastPos).sqrMagnitude > 1f) MV.Reset(); // a jump of over 1 m in one frame (teleport, scene load position)
-            _lastPos = pos;
             if (MV.ResetFrame == Time.frameCount) _hasPrevVP = false;
             bool stereo = Eyes.DoubleWide(_cam);
             int w = stereo ? 2 * UnityEngine.XR.XRSettings.eyeTextureWidth : _cam.pixelWidth, h = stereo ? UnityEngine.XR.XRSettings.eyeTextureHeight : _cam.pixelHeight;

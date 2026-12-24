@@ -79,6 +79,7 @@ namespace VamPerf.RealismStack
         private mset.Sky _envVamGlobal;
         private readonly Dictionary<mset.Sky, float[][]> _envSaved = new Dictionary<mset.Sky, float[][]>(); // sky -> { values before, values we wrote }
         private string _envApplied = "";
+        private float _envKeepAt;
         private PostProcessingProfile _profile;
         private PostProcessingBehaviour _ppb;
         private readonly List<Behaviour> _ours = new List<Behaviour>();
@@ -246,7 +247,12 @@ namespace VamPerf.RealismStack
             var cam = UnityEngine.XR.XRSettings.enabled ? VrCamera(sc) : sc.MonitorCenterCamera;
             if (cam != _cam) { Detach(); _cam = cam; _surveyed = false; _dirty = true; }
             bool dlss = RealismSharpenPass.DlssActive(); if (dlss != _dlss) { _dlss = dlss; _dirty = true; } // DLSS anti-aliases: FXAA / the sharpen at render size before it only blur or fight it
-            if (_dirty || _hdriPending) EnvFromConfig(); // the environment light is global (no camera needed: VR too); an HDRI sky is polled until its worker is done
+            bool want = AppDomain.CurrentDomain.GetData("VamPerf.MotionVectors.Want") is bool b && b;
+            if (want != _mvWant) { _mvWant = want; _dirty = true; }
+            // VaM's World UI has a sky of its own: ours waits until it closes, then goes over VaM's again at once
+            var skyCtl = SkyshopLightController.singleton; bool menuSky = skyCtl != null && skyCtl.overlaySkyActive;
+            if (menuSky) _envKeepAt = 0f; else if (now - _envKeepAt >= 2f) { _envKeepAt = now; EnvKeep(skyCtl); }
+            if (menuSky) _hdriPending |= _dirty; else if (_dirty || _hdriPending) EnvFromConfig(); // the environment light is global (no camera needed: VR too); an HDRI sky is polled until its worker is done
             if (_cam == null) { _dirty = false; return; }
             if (!_surveyed) { Survey(_cam); _surveyed = true; }
             if (_dirty) { _dirty = false; Apply(); }
@@ -255,8 +261,6 @@ namespace VamPerf.RealismStack
             if (now - _stacksAt >= 2f)
             {
                 _stacksAt = now; CheckOtherStacks();
-                bool want = AppDomain.CurrentDomain.GetData("VamPerf.MotionVectors.Want") is bool b && b;
-                if (want != _mvWant) { _mvWant = want; _dirty = true; }
                 if (MV.Error != null && !_mvLogged) { _mvLogged = true; _dirty = true; Logger.LogError("RealismStack: motion vectors stopped for the session: " + MV.Error); _status.Part("MotionVectors", VamPerf.Shared.ModuleStatus.Failed, "Stopped for this session: " + MV.Error); _status.Note("Motion vectors stopped for this session after an error."); }
             }
             if (_shotNext < _shots.Count && now - _loadedAt >= _shots[_shotNext]) StartCoroutine(ShotsAtEndOfFrame(_shots[_shotNext++]));
@@ -703,6 +707,21 @@ namespace VamPerf.RealismStack
             sky.Apply();
             _envApplied = key; _envAppliedSky = sky;
             Logger.LogInfo("RealismStack environment: " + key + ", camera exposure " + cam.ToString("0.00", CultureInfo.InvariantCulture) + " (VaM's sky was '" + (_envVamGlobal != null ? _envVamGlobal.name : "none") + "'; given back when Off)");
+        }
+
+        // VaM puts its own sky over ours when its World UI closes or a sky is picked, and its values into the shaders when a sky slider moves
+        private void EnvKeep(SkyshopLightController ctl)
+        {
+            if (_envAppliedSky == null || ctl == null || ctl.skyManager == null) return;
+            var now = ctl.skyManager.GlobalSky; var vam = _envVamGlobal;
+            if (now == _envAppliedSky)
+            {
+                // Camera Exposure and the ambient value come from VaM's sky (EnvApply): applied again below only when the user moved them
+                if (vam == null || vam == now || (vam.CamExposure == now.CamExposure && vam.DiffIntensityLM == now.DiffIntensityLM)) { now.Apply(); return; }
+            }
+            else if (now == null || now.name != ctl.skyName) return; // another plugin's sky: left to it
+            else _envVamGlobal = now;
+            _envAppliedSky = null; _dirty = true; // EnvFromConfig puts ours back
         }
 
         private static float[] SkyValues(mset.Sky s) { return new[] { s.MasterIntensity, s.DiffIntensity, s.SpecIntensity, s.CamExposure, s.DiffIntensityLM, s.SpecIntensityLM }; }

@@ -36,7 +36,7 @@ namespace VamPerf.CpuBoost
                     h.Patch(start, postfix: new HarmonyMethod(self, nameof(StartPostfix)));
                     PickerUiOn = true;
                 }
-                else log.LogWarning("CpuBoost PickerUi: VaM's picker UI is not as expected: part off");
+                else throw new System.Exception("VaM's picker UI is not as expected");
             }
             if (morphInitOnce)
             {
@@ -50,7 +50,7 @@ namespace VamPerf.CpuBoost
                     h.Patch(morphInit, prefix: new HarmonyMethod(self, nameof(MorphInitPrefix)));
                     MorphInitOnceOn = true;
                 }
-                else log.LogWarning("CpuBoost MorphInitOnce: VaM's morph bank is not as expected: part off");
+                else throw new System.Exception("VaM's morph bank is not as expected");
             }
         }
 
@@ -58,6 +58,7 @@ namespace VamPerf.CpuBoost
         {
             flag = false;
             _log.LogError("CpuBoost " + part + ": stopped after an error, VaM's own code runs again: " + e);
+            CpuBoostPlugin.Stopped(part, e);
         }
 
         // ---- PickerUi ----

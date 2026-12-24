@@ -8,6 +8,7 @@ using BepInEx;
 using BepInEx.Configuration;
 using HarmonyLib;
 using UnityEngine;
+using VamPerf.Shared;
 
 namespace VamPerf.PluginProfiler
 {
@@ -56,7 +57,7 @@ namespace VamPerf.PluginProfiler
             var sc = SuperController.singleton;
             if (sc == null || sc.isLoading) { _wasLoading = true; return; }
             float now = Time.realtimeSinceStartup;
-            if (_wasLoading) { _wasLoading = false; _loadedAt = now; _stepNext = 0; if (_steps.Count > 0) _throttleOn = false; _nextReport = now + _report; _frames = 0; Reset(); }
+            if (_wasLoading) { _wasLoading = false; _sharedPms = AtomScripts.SceneAndSession(); _loadedAt = now; _stepNext = 0; if (_steps.Count > 0) _throttleOn = false; _nextReport = now + _report; _frames = 0; Reset(); }
             while (_stepNext < _steps.Count && now - _loadedAt >= _steps[_stepNext].Key)
             {
                 _throttleOn = _steps[_stepNext++].Value;
@@ -67,9 +68,11 @@ namespace VamPerf.PluginProfiler
             if (now >= _nextReport) { Report(); _nextReport = now + _report; }
         }
 
+        private List<MVRPluginManager> _sharedPms = new List<MVRPluginManager>(); // scene + session managers, looked up again after a load
+
         private void Scan()
         {
-            foreach (var s in FindObjectsOfType<MVRScript>())
+            foreach (var s in AtomScripts.Running(AtomScripts.Managers(_sharedPms))) // not a search over every object: that is a hitch every 2 s
             {
                 if (s == null) continue;
                 var type = s.GetType();

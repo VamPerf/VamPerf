@@ -27,7 +27,8 @@ It helps most in heavy scenes. In light scenes the difference is small.
 
 Measured on one fast PC with an RTX 5080; every number is the middle of several runs. The VR numbers come from a simulated
 headset with Quest 3 resolution and are worked out from the graphics card's time per picture. Your real fps can be lower
-when the processor is the limit. Differences under 5 % are too small to be sure about.
+when the processor is the limit. Differences under 5 % are too small to be sure about. The presets changed a little after the VR
+measurement.
 
 ## What it does
 
@@ -84,12 +85,11 @@ This removes VamPerf. Your settings are moved to `VamPerf_backup` in the VaM fol
 
 ## Known problems
 
-- **DLSS can smear fine patterns** such as fabric and thin lines. All four presets switch DLSS on (desktop, RTX cards). If
-  you see it, set `Mode = Off` in `dev.vamperf.dlss.cfg`.
+- **DLSS with very fast movement** (quick arms, swinging hair) is not fully checked yet. All four presets switch DLSS on
+  (desktop, RTX cards). To turn it off, set `Mode = Off` in `dev.vamperf.dlss.cfg`.
 - **DLSS does not work in VR yet.** It switches itself off there.
-- **Hair or clothes can jump** when a woman comes back into view, because her physics was paused. To avoid it, set
-  `SoftBodyLod = false` in `dev.vamperf.cpuboost.cfg`.
-- **A light can lose its shadow** for the rest of the scene when it is switched off and on again (Performance and Balanced).
+- **Hair or clothes can jump** when a woman comes back into view, because her physics was paused. With Performance it can also
+  happen when you walk up to her. To avoid it, set `SoftBodyLod = false` in `dev.vamperf.cpuboost.cfg`.
 - **VR is less tested than the desktop.** The loading screen inside the headset is untested and off.
 - Tested only with VaM 1.22.0.13 on Windows 11.
 

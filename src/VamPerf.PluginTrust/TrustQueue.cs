@@ -91,6 +91,7 @@ namespace VamPerf.PluginTrust
             var done = new List<KeyValuePair<T, TrustAction>>();
             string[] list;
             if (!_lists.TryGetValue(token, out list)) return done;
+            _lists.Remove(token); // used up: a second answer to it never reaches a request that came later
             var shown = new List<string>(list);
             for (int i = 0; i < Pending.Count; i++)
             {
@@ -155,8 +156,8 @@ namespace VamPerf.PluginTrust
     /// <summary>
     /// Which list a click answers: the list on the panel changes the moment a request arrives, also inside a
     /// frozen frame, while the user still sees (and clicks) the old one. A click answers the current list only once it has
-    /// been on screen for 2 rendered frames and 0.5 s; before that, the list shown before it (-1 = none: the click is
-    /// ignored). Unity-free.
+    /// been on screen for 2 rendered frames and 0.5 s; before that, the last list that was (-1 = none: the click is
+    /// ignored). Show is called every frame while the panel is up. Unity-free.
     /// </summary>
     public sealed class ShownList
     {
@@ -165,9 +166,12 @@ namespace VamPerf.PluginTrust
 
         public void Show(int token, int frame, double time)
         {
-            if (token == _current) return;
-            _previous = _current; _current = token; _frame = frame; _time = time;
+            if (token != _current) { _previous = ForClick(frame, time); _current = token; _frame = frame; _time = double.PositiveInfinity; }
+            else if (frame > _frame && double.IsPositiveInfinity(_time)) _time = time; // drawn now: a freeze before that does not count
         }
+
+        /// <summary>The panel closed: no list is on screen.</summary>
+        public void Clear() { _current = _previous = -1; }
 
         public int ForClick(int frame, double time) { return frame - _frame >= 2 && time - _time >= 0.5 ? _current : _previous; }
     }

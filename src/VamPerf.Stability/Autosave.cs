@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text;
 using BepInEx.Configuration;
 using MVR.FileManagement;
@@ -21,7 +20,7 @@ namespace VamPerf.Stability
     /// only for the call (so every file name in the autosave is a full one and the autosave loads from where it is).
     /// A marker file (BepInEx\VamPerf\session_running.txt) exists while VaM runs; when it is still there at the next
     /// start, the last session did not end normally: a text names the newest autosave of that session (and with
-    /// LoadAfterCrash it is loaded once VaM's start scene is up).
+    /// LoadAfterCrash it is loaded once VaM is up, see StartGate).
     /// </summary>
     internal sealed class Autosave
     {
@@ -35,9 +34,7 @@ namespace VamPerf.Stability
         private int _lastHash;
         private bool _hashValid, _testDone;
         private string _recover, _notice;
-        private bool _recoverPending;
-        private int _recoverFrame = -1;
-        private float _recoverTime;
+        private StartGate _recoverGate; // null = no recovery load is waiting
 
         public Autosave(ConfigFile cfg)
         {
@@ -52,7 +49,7 @@ namespace VamPerf.Stability
             _marker = Path.Combine(StabilityPlugin.OutDir, "session_running.txt");
             MarkerPath = _marker; LeaveMarker = _leaveMarker;
             CheckLastSession();
-            try { WriteFlushed(_marker, Encoding.UTF8.GetBytes(DateTime.Now.ToString("o", CultureInfo.InvariantCulture) + "\n")); }
+            try { SafeFile.WriteFlushed(_marker, Encoding.UTF8.GetBytes(DateTime.Now.ToString("o", CultureInfo.InvariantCulture) + "\n")); }
             catch (Exception e) { StabilityPlugin.Log.LogWarning("autosave: session marker not written: " + e.Message); }
         }
 
@@ -101,7 +98,7 @@ namespace VamPerf.Stability
             foreach (int s in plan.RenameTmp)
             {
                 string f = Path.Combine(_folder, AutosaveSlots.Name(s));
-                try { File.Move(f + ".tmp", f); StabilityPlugin.Log.LogInfo("autosave: " + AutosaveSlots.Name(s) + " completed from its .tmp (the last write was cut after the old file had been removed)"); } catch { }
+                try { SafeFile.Replace(f + ".tmp", f); StabilityPlugin.Log.LogInfo("autosave: " + AutosaveSlots.Name(s) + " completed from its .tmp (the last write was cut before the file got its name)"); } catch { }
             }
             if (!marker) return;
             string when = started == DateTime.MinValue ? "" : " (started " + started.ToString("yyyy-MM-dd HH:mm") + ")";
@@ -114,15 +111,17 @@ namespace VamPerf.Stability
             var newestTime = new DateTime(plan.RecoverTicks);
             // out of the rotation: this session's own autosaves must never overwrite the file that is worth recovering
             string kept = "recovered_" + newestTime.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + ".json";
-            try { if (!File.Exists(Path.Combine(_folder, kept))) WriteFlushed(Path.Combine(_folder, kept), File.ReadAllBytes(newest)); }
+            string from = plan.RenameTmp.Contains(plan.RecoverSlot) && File.Exists(newest + ".tmp") ? newest + ".tmp" : newest; // still there = its rename above failed
+            try { if (!Complete(Path.Combine(_folder, kept), out _)) SafeFile.Save(Path.Combine(_folder, kept), File.ReadAllBytes(from)); }
             catch (Exception e) { StabilityPlugin.Log.LogWarning("autosave: could not copy " + Path.GetFileName(newest) + " to " + kept + ": " + e.Message); kept = Path.GetFileName(newest); }
             _recover = FolderRel + "\\" + kept;
+            if (_loadAfterCrash && !plan.TooOld) _recoverGate = new StartGate();
             _notice = "VaM did not close normally last time" + when + ". The newest autosave of that session (" + newestTime.ToString("HH:mm") + ") is kept as " + _recover
-                + (_loadAfterCrash ? " - loading it." : " - open it with Load Scene.");
+                + (_recoverGate != null ? Loading : OpenIt);
             StabilityPlugin.Log.LogWarning("autosave: " + _notice);
             AppDomain.CurrentDomain.SetData("VamPerf.Recovery.Autosave", _recover);
-            _recoverPending = _loadAfterCrash;
         }
+        private const string Loading = " - loading it.", OpenIt = " - open it with Load Scene.";
 
         /// <summary>The session marker goes at every normal end of VaM, whatever happened to this part meanwhile.</summary>
         public static void RemoveMarker()
@@ -132,19 +131,15 @@ namespace VamPerf.Stability
         }
         internal static string MarkerPath;
         internal static bool LeaveMarker;
-        public bool RecoveryLoadPending { get { return _recoverPending || _recoverFrame >= 0; } }
+        public bool RecoveryLoadPending { get { return _recoverGate != null; } }
 
-        // another load before our recovery load has started: the user chose a scene, the recovery load is dropped
-        public void OnLoadStart() { _next = -1f; if (_recoverFrame >= 0) { _recoverFrame = -1; StabilityPlugin.Log.LogInfo("autosave: another scene is loading: the recovery load is dropped (the file stays: " + _recover + ")"); } }
+        public void OnLoadStart() { _next = -1f; }
 
         public void OnLoadEnd(SuperController sc, float now)
         {
             _next = now + _interval;
             _hashValid = false; _testDone = false;
             if (_notice != null) { StabilityPlugin.Banner(_notice, 20f); _notice = null; } // now that VaM is up and shows something
-            // VaM's load coroutine still runs for some frames after isLoading goes false (loading panel off, "scene loaded"
-            // handlers): the recovery load starts only after that, or its panel would be switched off by the first load's end
-            if (_recoverPending) { _recoverPending = false; _recoverFrame = Time.frameCount + 60; _recoverTime = now + 1.5f; }
             _loadedAt = now;
         }
         private float _loadedAt;
@@ -154,9 +149,16 @@ namespace VamPerf.Stability
             // what the writer thread has to say (the log is written on the main thread)
             string msg = _result;
             if (msg != null) { _result = null; if (msg.StartsWith("!")) StabilityPlugin.Log.LogWarning(msg.Substring(1)); else StabilityPlugin.Log.LogInfo(msg); }
-            if (_recoverFrame >= 0 && !loading && Time.frameCount >= _recoverFrame && now >= _recoverTime)
+            bool go = _recoverGate != null && _recoverGate.Step(loading, StabilityPlugin.OwnStartScene(sc), StabilityPlugin.VamReady(sc), Time.frameCount, now);
+            if (_recoverGate != null && _recoverGate.Dropped)
             {
-                _recoverFrame = -1;
+                _recoverGate = null;
+                if (_notice != null) _notice = _notice.Replace(Loading, OpenIt);
+                StabilityPlugin.Log.LogInfo("autosave: another scene is loading: the recovery load is dropped (the file stays: " + _recover + ")");
+            }
+            if (go)
+            {
+                _recoverGate = null;
                 string path = _recover.Replace('\\', '/');
                 StabilityPlugin.Log.LogInfo("autosave: loading " + path + " (LoadAfterCrash)");
                 sc.Load(path);
@@ -219,7 +221,6 @@ namespace VamPerf.Stability
         // Worker thread (or the main thread with WriteOnMainThread): no Unity or VaM calls here.
         private void Write(JSONClass json, int atoms, string scene, string stamp, double buildMs)
         {
-            string tmpFile = null;
             try
             {
                 var sw = Stopwatch.StartNew();
@@ -239,23 +240,14 @@ namespace VamPerf.Stability
                     stamps[i] = File.Exists(f) ? File.GetLastWriteTimeUtc(f).Ticks : 0;
                 }
                 int slot = AutosaveSlots.Next(stamps);
-                string target = Path.Combine(_folder, AutosaveSlots.Name(slot));
-                string tmp = target + ".tmp";
-                tmpFile = tmp;
                 byte[] bytes = new UTF8Encoding(false).GetBytes(text);
-                WriteFlushed(tmp, bytes);
-                if (File.Exists(target)) File.Delete(target);
-                File.Move(tmp, target);
+                SafeFile.Save(Path.Combine(_folder, AutosaveSlots.Name(slot)), bytes);
                 _lastHash = hash; _hashValid = true;
                 _result = string.Format(CultureInfo.InvariantCulture, "autosave {0}: {1}\\{2} written ({3} atoms, {4:F0} KB, scene '{5}'): VaM paused {6:F0} ms (building the scene data{7}), text + write {8:F0} ms {9}",
                     stamp, FolderRel, AutosaveSlots.Name(slot), atoms, bytes.Length / 1024.0, scene, _sync ? buildMs + sw.Elapsed.TotalMilliseconds : buildMs, _sync ? " + text + write" : "",
                     sw.Elapsed.TotalMilliseconds, _sync ? "on the main thread" : "on a worker thread");
             }
-            catch (Exception e)
-            {
-                _result = "!autosave failed: " + e.Message;
-                try { if (tmpFile != null && File.Exists(tmpFile)) File.Delete(tmpFile); } catch { } // a cut-off file must not be taken for a finished one at the next start
-            }
+            catch (Exception e) { _result = "!autosave failed: " + e.Message; }
             finally { _writing = false; }
         }
 
@@ -266,22 +258,6 @@ namespace VamPerf.Stability
                 uint h = 2166136261;
                 for (int i = 0; i < s.Length; i++) { h ^= s[i]; h *= 16777619; }
                 return (int)h;
-            }
-        }
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool FlushFileBuffers(IntPtr handle);
-
-        // Written and forced to the disk: a power cut can zero-fill files written shortly before.
-        internal static void WriteFlushed(string path, byte[] bytes)
-        {
-            using (var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(bytes, 0, bytes.Length);
-                fs.Flush();
-#pragma warning disable 618
-                FlushFileBuffers(fs.Handle);
-#pragma warning restore 618
             }
         }
 

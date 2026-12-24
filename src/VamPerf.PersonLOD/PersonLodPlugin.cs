@@ -86,6 +86,7 @@ namespace VamPerf.PersonLOD
             TessDistance.Log = Logger; HairLod.Log = Logger; StandDown.Log = Logger;
             StandDown.Words = Config.Bind("StandDown", "SkinScripts", StandDown.Words, "A Person with a plugin whose class or plugin name contains one of these words (comma between them) drives its own skin tessellation: TessellationByDistance and SmoothPlainZones leave that Person alone. SkinMicroDetail and Hunting-Succubus' body smoothers put VaM's tessellated shader on every skin zone and write its tessellation every frame.").Value;
             _harmony = new Harmony(Guid);
+            PersonBounds.Status = _status;
             PersonBounds.Install(_harmony, Logger);
             Apply();
             Logger.LogInfo("PersonLOD on: TightBounds " + (_bounds.Value ? "on" : "off") + ", TessellationByDistance " + (_tess.Value ? "on" : "off") + ", HairLOD " + (_hair.Value ? "on" : "off") + ", SmoothPlainZones " + (_smooth.Value ? "on" : "off"));
@@ -95,6 +96,7 @@ namespace VamPerf.PersonLOD
         // config -> the parts; a part that was just switched off gives VaM's values back at once
         private void Apply()
         {
+            if (PersonBounds.Failed) return;   // stopped for this session: no setting brings it back, and its status stays "failed"
             bool boundsWas = PersonBounds.On;
             PersonBounds.SkinMarginCm = _skinMargin.Value;
             PersonBounds.ItemMarginCm = _itemMargin.Value;

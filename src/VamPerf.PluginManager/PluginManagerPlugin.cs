@@ -11,6 +11,7 @@ using MeshVR;
 using SimpleJSON;
 using UnityEngine;
 using VamPerf.PackageIndex;
+using VamPerf.Shared;
 
 namespace VamPerf.PluginManager
 {
@@ -77,7 +78,7 @@ namespace VamPerf.PluginManager
             Compat.Check(Logger);
             _pmField = AccessTools.Field(typeof(PresetManagerControl), "pm");
             _pluginsField = AccessTools.Field(typeof(MVRPluginManager), "plugins");
-            if (_pluginsField == null || _pluginsField.FieldType != typeof(List<MVRPlugin>)) { _pluginsField = null; Logger.LogWarning("PluginManager: VaM's plugin lists not readable on this build: kits add every plugin (also ones a Person already runs), no version clash check"); }
+            if (_pluginsField == null || _pluginsField.FieldType != typeof(List<MVRPlugin>)) { _pluginsField = null; Logger.LogWarning("PluginManager: VaM's plugin lists not readable on this build: no plugin list or cost, kits add every plugin (also ones a Person already runs), no version clash check"); }
             _harmony = new Harmony(Guid);
             ReadScanRequest();
             StudioInit();
@@ -89,9 +90,9 @@ namespace VamPerf.PluginManager
             if (_harmony == null) return;
             var sc = SuperController.singleton;
             if (sc == null) return;
-            if (sc.isLoading) { _wasLoading = true; return; }
+            if (sc.isLoading) { _wasLoading = _sawLoading = true; return; }
             float now = Time.realtimeSinceStartup;
-            if (_wasLoading) { _wasLoading = false; _nextScan = now + 1f; ApplyRulesLater(now + 2f); _loadedAt = now; _stepNext = 0; ParamsAfterLoad(now); StudioAfterLoad(); }
+            if (_wasLoading) { _wasLoading = false; _sharedPms = AtomScripts.SceneAndSession(); _nextScan = now + 1f; ApplyRulesLater(now + 2f); _loadedAt = now; _stepNext = 0; ParamsAfterLoad(now); StudioAfterLoad(); }
             ParamsTick(now);
             StudioTick(now);
             if (_rulesAt > 0f && now >= _rulesAt) { _rulesAt = -1f; ApplyRules(); }
@@ -100,11 +101,14 @@ namespace VamPerf.PluginManager
             if (now >= _nextScan) { _nextScan = now + 2f; Scan(now); }
         }
 
+        private List<MVRPluginManager> _sharedPms = new List<MVRPluginManager>(); // scene + session managers, looked up again after a load
+
         // ---- timing + pause: the plugin's own per-frame methods ----
         private void Scan(float now)
         {
             var byAtom = new Dictionary<string, List<string>>();
-            foreach (var s in FindObjectsOfType<MVRScript>())
+            var managers = AtomScripts.Managers(_sharedPms); // not a search over every object: that is a hitch every 2 s
+            foreach (var s in AtomScripts.Running(managers))
             {
                 if (s == null) continue;
                 var type = s.GetType();
@@ -137,19 +141,20 @@ namespace VamPerf.PluginManager
             foreach (var k in dead) _stats.Remove(k);
             var physics = new List<string>(); foreach (var p in _physics.Value.Split(',')) if (p.Trim().Length > 0) physics.Add(p.Trim());
             var c = Clashes.Check(byAtom, physics);
-            c.AddRange(Clashes.Versions(PluginUrlsByAtom()));
+            c.AddRange(Clashes.Versions(PluginUrlsByAtom(managers)));
             if (string.Join("|", c.ToArray()) != string.Join("|", _clashes.ToArray())) foreach (var w in c) Logger.LogWarning("PluginManager: " + w);
             _clashes = c;
         }
 
         // the plugin urls each atom's plugin managers hold (session plugins: "(session)")
-        private static Dictionary<string, List<string>> PluginUrlsByAtom()
+        private static Dictionary<string, List<string>> PluginUrlsByAtom(List<MVRPluginManager> managers)
         {
             var d = new Dictionary<string, List<string>>();
             if (_pluginsField == null) return d;
-            foreach (var pm in FindObjectsOfType<MVRPluginManager>())
+            foreach (var pm in managers)
             {
-                string atom = pm != null && pm.containingAtom != null ? pm.containingAtom.uid : "(session)";
+                if (!pm.gameObject.activeInHierarchy) continue;
+                string atom = pm.containingAtom != null ? pm.containingAtom.uid : "(session)";
                 List<string> l;
                 if (!d.TryGetValue(atom, out l)) d[atom] = l = new List<string>();
                 l.AddRange(Urls(pm));

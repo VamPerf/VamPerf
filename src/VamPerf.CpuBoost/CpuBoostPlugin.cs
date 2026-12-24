@@ -26,7 +26,7 @@ namespace VamPerf.CpuBoost
         internal sealed class Part { public string Name; public Action<float> Tick; public Action Stop; }
         private readonly List<Part> _parts = new List<Part>();
         private bool _down;
-        private VamPerf.Shared.ModuleStatus _status;   // hub: BepInEx\VamPerf\status\CpuBoost.json
+        private static VamPerf.Shared.ModuleStatus _status;   // hub: BepInEx\VamPerf\status\CpuBoost.json
         internal const string MisIVNote = "Not needed with MisIV (MisIV already removes freezes).";   // measured: same fps, 0 freezes either way
         private const string Restart = " (Read when VaM starts: a change takes effect after a restart.)";
 
@@ -60,6 +60,8 @@ namespace VamPerf.CpuBoost
                 });
             // ---- physics step (GPUCollidersManager.FixedUpdate ~1.2 ms per step with 6 Persons); bit-identical buffers
             if (Config.Bind("Parts", "GpuColliderFeed", false, "Physics: every physics step VaM hands every Person's collider positions to the GPU (hair / cloth collide with them) and asks Unity for each collider's transform up to 4 times; the same values from fewer Unity calls (bit-identical). " + Restart).Value)
+                // its prefix replaces VaM's whole method, which a replaced Assembly-CSharp may have changed
+                if (!vanilla) StandDown("GpuColliderFeed", "VaM's Assembly-CSharp is not the vanilla build (MisIV?): VaM's own collider feed runs."); else
                 StartPart("GpuColliderFeed", () =>
                 {
                     var f = new GpuColliderFeed(Logger);
@@ -89,9 +91,9 @@ namespace VamPerf.CpuBoost
                     Logger.LogInfo("CpuBoost AnisotropicPerTexture: anisotropic filtering " + before + " -> Enable (VaM's value back when off)");
                     return new Part { Stop = () => QualitySettings.anisotropicFiltering = before };
                 });
-            // ---- drawing through persistent renderers (measured: no gain)
-            bool onMisIV = Compat.IsMisIV222 && Config.Bind("PersistentSkinDraw", "OnMisIV", true, "Also run next to MisIV's VaM Patch 2.2.2 (its exact build, recognised by hash; checked with 4 and 6 Persons: same look, no freezes, same fps as MisIV alone, whose own GC work already removes the garbage freezes). Other non-vanilla builds: always off." + Restart).Value;
-            if (Config.Bind("Parts", "PersistentSkinDraw", false, "The skin and clothing / hair of every Person are drawn by persistent renderers instead of VaM's per-frame Graphics.DrawMesh calls. Measured with 4 Persons: no gain, no change of the look. VaM still decides every zone, material and shadow each frame. Stands down on a non-vanilla Assembly-CSharp, except MisIV 2.2.2 with OnMisIV. " + Restart).Value)
+            // ---- persistent skin renderers; measured: no gain
+            bool onMisIV = Compat.IsMisIV222 && Config.Bind("PersistentSkinDraw", "OnMisIV", true, "Also run next to MisIV's VaM Patch 2.2.2 (its exact build, recognised by hash; checked with 4 and 6 Persons: same look, same fps as MisIV alone). Other non-vanilla builds: always off." + Restart).Value;
+            if (Config.Bind("Parts", "PersistentSkinDraw", false, "No measured gain (4 Persons: same fps, same garbage): the skin and clothing / hair of every Person are drawn by persistent renderers instead of VaM's per-frame Graphics.DrawMesh calls. VaM still decides every zone, material and shadow each frame. Stands down on a non-vanilla Assembly-CSharp, except MisIV 2.2.2 with OnMisIV. " + Restart).Value)
                 if (!vanilla && !onMisIV) StandDown("PersistentSkinDraw", Compat.IsMisIV222 ? "Next to MisIV's patch it runs only with [PersistentSkinDraw] OnMisIV." : "VaM's Assembly-CSharp is an unknown non-vanilla build."); else
                 StartPart("PersistentSkinDraw", () => { var d = new PersistentDraw(Logger); d.Apply(Harmony); if (Config.Bind("PersistentSkinDraw", "Handles", false, "Also the control handles VaM draws in edit mode. " + Restart).Value) d.ApplyHandles(Harmony); return new Part { Tick = d.Tick, Stop = d.Stop }; });
             if (!vanilla && onMisIV && _parts.Exists(p => p.Name == "PersistentSkinDraw")) _status.Part("PersistentSkinDraw", VamPerf.Shared.ModuleStatus.Running, MisIVNote);
@@ -135,6 +137,9 @@ namespace VamPerf.CpuBoost
         }
 
         private void StandDown(string name, string why) { Logger.LogInfo(name + " stands down: " + why); _status.Part(name, VamPerf.Shared.ModuleStatus.StoodDown, why); }
+
+        /// <summary>For a part that stops itself inside one of its hooks.</summary>
+        internal static void Stopped(string name, Exception e) { _status.Part(name, VamPerf.Shared.ModuleStatus.Failed, "Stopped for this session after an error, VaM's own code runs again: " + e.Message); }
 
         /// <summary>Starts one part; an exception leaves it off and the others run.</summary>
         private void StartPart(string name, Func<Part> create)

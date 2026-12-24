@@ -42,8 +42,8 @@ namespace VamPerf.Dlss
         private readonly List<KeyValuePair<float, string>> _modelSteps = new List<KeyValuePair<float, string>>(); private int _modelNext;
         private ConfigEntry<string> _model; private string _modelNow;
         private float _mvX0 = -1f, _mvY0 = -1f, _jx0 = 1f, _jy0 = 1f;
-        private readonly MipBias _mip = new MipBias(); private ConfigEntry<bool> _mipOn; private ConfigEntry<float> _mipExtra, _mipFloor; private bool _mipSkinCfg = true; private float _mipNow, _mipAt, _waitSince = -1f;
-        private void ResetTestState() { Upscale.MvX = _mvX0; Upscale.MvY = _mvY0; Upscale.JitX = _jx0; Upscale.JitY = _jy0; Upscale.ShowPlain = false; Upscale.SkipEval = false; Upscale.JScale = 1f; Upscale.MipOn = true; Upscale.MipExtra = _mipExtra != null ? _mipExtra.Value : -1f; Upscale.MipFloor = _mipFloor != null ? _mipFloor.Value : -1f; Upscale.Spin = 0f; }
+        private readonly MipBias _mip = new MipBias(); private ConfigEntry<bool> _mipOn; private ConfigEntry<float> _mipExtra; private bool _mipSkinCfg = true; private float _mipNow, _mipAt, _waitSince = -1f;
+        private void ResetTestState() { Upscale.MvX = _mvX0; Upscale.MvY = _mvY0; Upscale.JitX = _jx0; Upscale.JitY = _jy0; Upscale.ShowPlain = false; Upscale.SkipEval = false; Upscale.JScale = 1f; Upscale.MipOn = true; Upscale.MipExtra = _mipExtra != null ? _mipExtra.Value : -1f; Upscale.Spin = 0f; }
 
         private VamPerf.Shared.ModuleStatus _status;   // hub: BepInEx\VamPerf\status\Dlss.json
 
@@ -57,10 +57,9 @@ namespace VamPerf.Dlss
             _model = Config.Bind("DLSS", "Model", "Transformer45", new ConfigDescription("DLSS model: Transformer45 = DLSS 4.5 second-generation transformer (sharpest, most stable, costs the most GPU time), Transformer = the previous transformer, CNN = the older, cheapest model, Auto = 4.5 on RTX 40 / 50, the previous transformer on RTX 20 / 30.",
                 new AcceptableValueList<string>("Transformer45", "Transformer", "CNN", "Auto")));
             _modelNow = DlssModels.Resolve(_model.Value, SystemInfo.graphicsDeviceName); _model.SettingChanged += (a, b) => { _modelNow = DlssModels.Resolve(_model.Value, SystemInfo.graphicsDeviceName); if (_up != null) Apply(_up.ModeName); };
-            _mipOn = Config.Bind("DLSS", "TextureMipBias", true, "Sharper textures: while DLSS renders below the window size, textures are sampled as finely as at the window's size (bias log2(render / window) + MipBiasExtra, not below MipBiasFloor), the DLSS guideline (detail 83-93 % of DLAA's). Runtime only, every original value is put back.");
+            _mipOn = Config.Bind("DLSS", "TextureMipBias", true, "Sharper textures: while DLSS renders below the window size, textures are sampled as finely as at the window's size (bias log2(render / window) + MipBiasExtra), the DLSS guideline. Runtime only, every original value is put back.");
             _mipExtra = Config.Bind("DLSS", "MipBiasExtra", -1f, new ConfigDescription("With TextureMipBias: the bias is log2(render / window) + this (the DLSS guideline: -1). 0 = sampled at the window's resolution.", new AcceptableValueRange<float>(-2f, 0f)));
-            _mipFloor = Config.Bind("DLSS", "MipBiasFloor", -1f, new ConfigDescription("With TextureMipBias, in Balanced / Performance / UltraPerformance: the bias never goes below this (at the guideline's -1.79 / -2.0, and still at -1.58, fine regular fabric showed moire; at -1.0 none). Quality and DLAA keep the guideline value.", new AcceptableValueRange<float>(-3f, 0f)));
-            _mipSkinCfg = _mip.SkinOnly = Config.Bind("DLSS", "MipBiasSkinOnly", false, "With TextureMipBias: only the Persons' skin textures get the bias. Off = every texture (the DLSS guideline: the bed weave then looks like DLAA's, texture detail 83-93 % of DLAA).").Value;
+            _mipSkinCfg = _mip.SkinOnly = Config.Bind("DLSS", "MipBiasSkinOnly", false, "With TextureMipBias: only the Persons' skin textures get the bias. Off = every texture (the DLSS guideline).").Value;
             Parse(Config.Bind("Test", "ModelSteps", "", "Test only: 'seconds:Model+seconds:Model' after the scene load.").Value, _modelSteps);
             _standin = Config.Bind("Test", "Standin", false, "Test only: a plain bilinear upscale instead of DLSS (to measure what the lower render resolution alone gives).").Value;
             var ms = Config.Bind("Test", "MvScale", "-1/-1", "Test only: motion-vector scale x/y as multiples of the render width / height (RealismStack's vectors: -1/-1).").Value.Split('/');
@@ -130,7 +129,7 @@ namespace VamPerf.Dlss
                 if (_up == null && cam != null) { _up = cam.gameObject.AddComponent<Upscale>(); _up.Cam = cam; _up.Real = _native; Apply(_mode.Value); }
                 bool skinOnly = _mipSkinCfg && !Upscale.MipAll;   // test mipall: every texture (switch skin -> all only; all -> skin keeps the others biased until Off)
                 if (skinOnly != _mip.SkinOnly) { _mip.SkinOnly = skinOnly; _mipAt = -100f; }
-                float mipWant = _native && _up != null && _up.Scale > 0f && _mipOn.Value && Upscale.MipOn ? Mathf.Max(_up.Scale < 0.66f ? Upscale.MipFloor : -9f, Mathf.Min(0f, Mathf.Log(_up.Scale, 2f) + Upscale.MipExtra)) : 0f;   // the floor only below Quality's render size
+                float mipWant = _native && _up != null && _up.Scale > 0f && _mipOn.Value && Upscale.MipOn ? Mathf.Min(0f, Mathf.Log(_up.Scale, 2f) + Upscale.MipExtra) : 0f;
                 if (mipWant != _mipNow || (mipWant != 0f && (Time.unscaledTime - _mipAt > (Time.unscaledTime - _loadedAt < 60f ? 10f : 60f) || _loadedAt == Time.unscaledTime))) { string was = _mip.Found; _mip.Set(mipWant); if (mipWant != _mipNow || _mip.Found != was) Logger.LogInfo("DLSS texture mip bias " + mipWant.ToString("0.00", CultureInfo.InvariantCulture) + " on " + _mip.Count + " textures" + (_mip.SkinOnly ? " (skin only: " + _mip.Found + ")" : "")); _mipNow = mipWant; _mipAt = Time.unscaledTime; }
                 if (_native && !_nativeStarted && _up != null && _up.Low != null) { _nativeStarted = true; if (!Native.Start(_up.Low, _dataDir, _ngxLog)) Stop("no D3D11 device"); }
                 if (_native && _nativeStarted)
@@ -265,11 +264,11 @@ namespace VamPerf.Dlss
         public string Waiting;       // why the last frame was not upscaled by DLSS (null = it was)
         public int Resets; public float JitterSeen; // diagnostics: resets handed to DLSS, jitter still in the projection at render time (render px)
         internal static float MvX = -1f, MvY = -1f, JitX = 1f, JitY = 1f;
-        internal static bool ShowPlain, SkipEval, MipOn = true, JLag, Late, MipAll; internal static float JScale = 1f, MipExtra = -1f, MipFloor = -1f; internal static int JProbe; internal static float Spin, CloseUp, Cas = -1f, VrScale; internal static bool VrReset; internal static int VrMirror; /* test vrscale / vrreset: XRSettings.renderViewportScale on the VR eye camera, optionally back to 1 after its render (VR DLSS probe) */ /* test: spin = deg/s camera turn; closeup = camera that many m in front of Person's head (once); cas = RealismStack CAS strength */ public int BlitOut, BlitLow, BlitPost; public string LastPost = "none";
+        internal static bool ShowPlain, SkipEval, MipOn = true, JLag, Late, MipAll; internal static float JScale = 1f, MipExtra = -1f; internal static int JProbe; internal static float Spin, CloseUp, Cas = -1f, VrScale; internal static bool VrReset; internal static int VrMirror; /* test vrscale / vrreset: XRSettings.renderViewportScale on the VR eye camera, optionally back to 1 after its render (VR DLSS probe) */ /* test: spin = deg/s camera turn; closeup = camera that many m in front of Person's head (once); cas = RealismStack CAS strength */ public int BlitOut, BlitLow, BlitPost; public string LastPost = "none";
         internal static void Set(string kv)
         {
             var p = kv.Split('='); if (p.Length != 2) return; float v; if (!float.TryParse(p[1].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) return;
-            switch (p[0].Trim()) { case "plain": ShowPlain = v != 0f; break; case "mip": MipOn = v != 0f; break; case "mipx": MipExtra = v; break; case "mipfloor": MipFloor = v; break; case "skipeval": SkipEval = v != 0f; break; case "jscale": JScale = v; break; case "jx": JitX = v; break; case "jy": JitY = v; break; case "mvx": MvX = v; break; case "mvy": MvY = v; break; case "jlag": JLag = v != 0f; break; case "mipall": MipAll = v != 0f; break; case "late": Late = v != 0f; break; case "jprobe": JProbe = (int)v; break; case "spin": Spin = v; break; case "closeup": CloseUp = v; break; case "cas": Cas = v; break; case "vrscale": VrScale = v; break; case "vrreset": VrReset = v != 0f; break; case "vrmirror": VrMirror = (int)v; break; }
+            switch (p[0].Trim()) { case "plain": ShowPlain = v != 0f; break; case "mip": MipOn = v != 0f; break; case "mipx": MipExtra = v; break; case "skipeval": SkipEval = v != 0f; break; case "jscale": JScale = v; break; case "jx": JitX = v; break; case "jy": JitY = v; break; case "mvx": MvX = v; break; case "mvy": MvY = v; break; case "jlag": JLag = v != 0f; break; case "mipall": MipAll = v != 0f; break; case "late": Late = v != 0f; break; case "jprobe": JProbe = (int)v; break; case "spin": Spin = v; break; case "closeup": CloseUp = v; break; case "cas": Cas = v; break; case "vrscale": VrScale = v; break; case "vrreset": VrReset = v != 0f; break; case "vrmirror": VrMirror = (int)v; break; }
         }
         private RenderTexture _low, _out;
         public RenderTexture Low { get { return _low; } }
@@ -376,7 +375,8 @@ namespace VamPerf.Dlss
             {
                 Color = _lowPtr, Output = _outPtr, Depth = _depthPtr, Mv = _mvPtr,
                 RenderW = _low.width, RenderH = _low.height, OutW = _out.width, OutH = _out.height,
-                JitterX = JitX * (JLag ? _pjx : _jx), JitterY = JitY * (JLag ? _pjy : _jy), MvScaleX = MvX * _low.width, MvScaleY = MvY * _low.height,
+                // negated: OnPreCull's projection moves the picture by -jitter (measured) and DLSS wants that movement; so older jx / jy test values now mean the opposite
+                JitterX = -JitX * (JLag ? _pjx : _jx), JitterY = -JitY * (JLag ? _pjy : _jy), MvScaleX = MvX * _low.width, MvScaleY = MvY * _low.height,
                 Reset = rv != _lastReset ? 1 : 0, Quality = Quality, Preset = Preset,
                 Flags = Native.FlagHdr | Native.FlagMvLowRes | Native.FlagDepthInverted | Native.FlagAutoExposure,
             };

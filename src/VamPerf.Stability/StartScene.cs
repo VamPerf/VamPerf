@@ -7,14 +7,13 @@ namespace VamPerf.Stability
     /// <summary>
     /// The hub's "Play scene": it writes BepInEx\VamPerf\start_scene.txt right before it starts VaM (rules in StartRequest).
     /// The file is read and DELETED at once, so a scene that crashes VaM is never loaded again at the next start. The scene
-    /// loads once VaM's own start scene has fully ended (as the crash-recovery load); a recovery load wins, and a scene the
-    /// user loads first wins too. Does nothing when the file is not there.
+    /// loads once VaM is up (StartGate, as the crash-recovery load); a recovery load wins, and a scene the user loads first wins
+    /// too. Does nothing when the file is not there.
     /// </summary>
     internal sealed class StartScene
     {
         private string _path;
-        private int _frame = -1;
-        private float _time;
+        private readonly StartGate _gate = new StartGate();
 
         public StartScene(bool recoveryPending)
         {
@@ -32,30 +31,18 @@ namespace VamPerf.Stability
             if (!StartRequest.Parse(text, fileUnix, Unix(DateTime.UtcNow), out path, out why)) { StabilityPlugin.Log.LogWarning("start scene request ignored: " + why); return; }
             if (recoveryPending) { StabilityPlugin.Log.LogInfo("start scene " + path + " not loaded: the crash recovery or the hub's package download runs instead"); return; }
             _path = path;
-            // shortcut: waits for VaM's own start-scene load; a VaM without any start scene never loads the request (VaM ships one)
-            StabilityPlugin.Log.LogInfo("start scene requested: " + path + " (loads after VaM's start scene)");
+            StabilityPlugin.Log.LogInfo("start scene requested: " + path + " (loads when VaM is up)");
         }
 
         private static long Unix(DateTime utc) { return (long)(utc - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
 
-        // another load before ours has started: the user chose a scene, the request is dropped
-        public void OnLoadStart()
-        {
-            if (_frame < 0) return;
-            StabilityPlugin.Log.LogInfo("start scene " + _path + " dropped: another scene is loading");
-            _frame = -1; _path = null;
-        }
-
-        // VaM's load coroutine still runs some frames after isLoading goes false: start only after that (as the recovery load)
-        public void OnLoadEnd(float now)
-        {
-            if (_path != null && _frame < 0) { _frame = Time.frameCount + 60; _time = now + 1.5f; }
-        }
-
         public void Update(SuperController sc, bool loading, float now)
         {
-            if (_frame < 0 || loading || Time.frameCount < _frame || now < _time) return;
-            string path = _path; _frame = -1; _path = null;
+            if (_path == null) return;
+            bool go = _gate.Step(loading, StabilityPlugin.OwnStartScene(sc), StabilityPlugin.VamReady(sc), Time.frameCount, now);
+            if (_gate.Dropped) { StabilityPlugin.Log.LogInfo("start scene " + _path + " dropped: another scene is loading"); _path = null; }
+            if (!go) return;
+            string path = _path; _path = null;
             if (!MVR.FileManagement.FileManager.FileExists(path))
             {
                 StabilityPlugin.Log.LogWarning("start scene " + path + " not found (package missing or disabled?): not loaded");

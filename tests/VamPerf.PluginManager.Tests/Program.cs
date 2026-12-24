@@ -241,6 +241,39 @@ internal static class Program
             Eq(null, StudioRules.SavePath("Saves/scene/a.txt"), "only .json");
             Eq(null, StudioRules.SavePath("Custom/a.json"), "only Saves\\scene");
         });
+        Test("Studio_SaveCountsOnlyAWholeSceneFile", () =>
+        {
+            Eq(true, StudioRules.WholeScene("{ \n   \"atoms\" : [ ]\n}\n"), "a complete file");
+            Eq(false, StudioRules.WholeScene(null), "no file");
+            Eq(false, StudioRules.WholeScene(""), "empty file");
+            Eq(false, StudioRules.WholeScene("{ \n   \"atoms\" : [ {"), "cut off (disk full)");
+        });
+        Test("Studio_HubPluginNumbers_FindThePluginTheHubMeans", () =>
+        {
+            // the file has plugin#0; a launch-profile kit then took plugin#1 in VaM; the hub adds its own "plugin#1", VaM calls it plugin#2
+            var running = new List<string> { "scene's", "kit's" };
+            var hub = new HubPlugins<string, string>();
+            hub.Add("Person", "plugin#0", "scene's");
+            Eq(null, hub.Find("Person", "plugin#1", running), "the kit's plugin is not in the hub's scene: never removed for it");
+            running.Add("hub's");
+            hub.Add("Person", "plugin#1", "hub's");
+            Eq("hub's", hub.Find("Person", "plugin#1", running), "the hub's own plugin, not the kit's");
+            Eq("scene's", hub.Find("Person", "plugin#0", running), "the scene's plugin");
+            Eq(null, hub.Find("Person#2", "plugin#0", running), "another Person's numbers are their own");
+            running.Remove("scene's");
+            Eq(null, hub.Find("Person", "plugin#0", running), "removed in VaM meanwhile");
+            hub.Add("Person", "plugin#0", "kit's"); // Undo adds a plugin under the freed number again
+            Eq("kit's", hub.Find("Person", "plugin#0", running), "a number used again means the newer plugin");
+            hub.Clear();
+            Eq(null, hub.Find("Person", "plugin#1", running), "a scene load starts over");
+        });
+        Test("Studio_PluginNumberOfAStorable", () =>
+        {
+            Eq("plugin#12", StudioRules.PluginKey("plugin#12_VamTimeline.AtomPlugin"), "a plugin's settings");
+            Eq(null, StudioRules.PluginKey("headControl"), "not a plugin");
+            Eq(null, StudioRules.PluginKey("plugin#1"), "no class");
+            Eq(null, StudioRules.PluginKey(null), "null");
+        });
         Test("Studio_SameScene", () =>
         {
             Eq(true, StudioRules.SameScene("Saves/scene/a.json", "Saves\\scene\\A.json"), "slashes and case");

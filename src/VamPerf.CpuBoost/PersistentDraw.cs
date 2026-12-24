@@ -11,8 +11,9 @@ using VamPerf.PackageIndex;
 namespace VamPerf.CpuBoost
 {
     /// <summary>
-    /// CpuBoost, part "PersistentSkinDraw" (measured with 4 Persons: no gain): VaM draws every skin zone and every clothing / hair wrap with
-    /// Graphics.DrawMesh every frame. Here VaM still decides everything each frame (which zones, materials, shadows,
+    /// CpuBoost, part "PersistentSkinDraw": built because Graphics.DrawMesh seemed to allocate ~412 B per call. That
+    /// garbage came from the Profiler's own test hook on DrawMesh, not from Unity, and measured again without it the part
+    /// gains nothing (245-252 fps off, 246-247 on, 1 / 0 collections in 9 minutes). VaM still decides everything each frame (which zones, materials, shadows,
     /// its buffer bindings), but the Graphics.DrawMesh call inside DAZSkinV2.DrawMeshGPU and DAZSkinWrap.DrawMeshGPU is swapped
     /// (transpiler) for Record(): it notes slot, material, shadow, layer and matrix, and after VaM's method a persistent MeshRenderer per
     /// skin / wrap is brought in line with that, changing Unity state only when something changed (no per-frame allocation). A slot VaM
@@ -232,6 +233,7 @@ namespace VamPerf.CpuBoost
             _failed = true;
             _log.LogError("CpuBoost PersistentSkinDraw stopped for this session (Unity's DrawMesh again): " + e);
             Stop();
+            CpuBoostPlugin.Stopped("PersistentSkinDraw", e);
         }
 
         public void Stop()

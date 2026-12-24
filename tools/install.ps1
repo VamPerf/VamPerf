@@ -86,8 +86,8 @@ function Show-Status {
         }
     }
     foreach ($c in Get-OurConfigs | Where-Object Extension -eq '.cfg') {
-        $on = (Select-String -Path $c.FullName -Pattern '^Enabled\s*=\s*(\w+)' | Select-Object -First 1)
-        "  config {0,-44} Enabled = {1}" -f $c.Name, $(if ($on) { $on.Matches[0].Groups[1].Value } else { '?' })
+        $on = [regex]::Match([IO.File]::ReadAllText($c.FullName), '(?ms)^\[General\]((?!^\[).)*?^Enabled\s*=\s*(\w+)')   # the module's own switch: [Eyes] / [Hair] have an Enabled too
+        "  config {0,-44} Enabled = {1}" -f $c.Name, $(if ($on.Success) { $on.Groups[2].Value } else { '?' })
     }
     $asm = Join-Path $VamPath 'VaM_Data\Managed\Assembly-CSharp.dll'
     if (Test-Path $asm) { "VaM's own code (Assembly-CSharp.dll): $(if ((Get-Sha $asm) -eq $vanillaSha) { 'vanilla 1.22.0.13, untouched' } else { 'NOT the vanilla 1.22.0.13 file (another patch replaced it; VamPerf did not)' })" }

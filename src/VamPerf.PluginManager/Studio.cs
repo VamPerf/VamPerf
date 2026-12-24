@@ -5,6 +5,7 @@ using System.IO;
 using BepInEx.Configuration;
 using SimpleJSON;
 using UnityEngine;
+using VamPerf.Shared;
 
 namespace VamPerf.PluginManager
 {
@@ -36,7 +37,34 @@ namespace VamPerf.PluginManager
         // the scene counts as there once VaM's load ended AND VamPerf Stability's load status (settle, textures: SmartLoading's cover) is
         // over: right after VaM's load a reused Person was not drawn yet and its portrait came out empty
         private static bool _studioPending;
-        private void StudioAfterLoad() { _studioPending = true; }
+        private void StudioAfterLoad() { _studioPending = true; _hubPlugins.Clear(); foreach (var pm in AtomScripts.Managers(_sharedPms)) RememberPlugins(pm); }
+
+        // right after a load (before any kit) VaM's plugin numbers are the scene file's = the hub's
+        private readonly HubPlugins<MVRPluginManager, MVRPlugin> _hubPlugins = new HubPlugins<MVRPluginManager, MVRPlugin>();
+        private void RememberPlugins(MVRPluginManager pm)
+        {
+            var plugins = AtomScripts.Plugins(pm);
+            if (plugins != null) foreach (var p in plugins) if (p != null && p.uid != null) _hubPlugins.Add(pm, p.uid, p);
+        }
+
+        // the atom's plugin manager; no atom / CoreControl = the scene's plugins
+        private MVRPluginManager ManagerOf(Atom atom)
+        {
+            if (atom != null && atom.uid != "CoreControl") return atom.GetStorableByID("PluginManager") as MVRPluginManager;
+            foreach (var m in _sharedPms) if (m != null && m.name == "ScenePluginManager") return m;
+            return null;
+        }
+
+        // the plugin the hub calls "plugin#N"; null = not in the hub's scene or gone
+        private MVRPlugin HubPlugin(MVRPluginManager pm, string key) { return pm != null ? _hubPlugins.Find(pm, key, AtomScripts.Plugins(pm)) : null; }
+
+        // a plugin's settings by the hub's number ("plugin#N_Class") -> by VaM's
+        private string StorableId(Atom atom, string id)
+        {
+            string key = StudioRules.PluginKey(id);
+            var p = key != null ? HubPlugin(ManagerOf(atom), key) : null;
+            return p != null ? p.uid + id.Substring(key.Length) : id;
+        }
         private void StudioReady()
         {
             if (!_studioPending || AppDomain.CurrentDomain.GetData("VamPerf.Load.Active") is bool active && active) return;
@@ -106,7 +134,7 @@ namespace VamPerf.PluginManager
                 case "set":
                 case "call":
                     {
-                        var st = atom != null ? atom.GetStorableByID(c["storable"].Value) : null;
+                        var st = atom != null ? atom.GetStorableByID(StorableId(atom, c["storable"].Value)) : null;
                         if (st == null) return "no storable '" + c["storable"].Value + "' on '" + c["atom"].Value + "'";
                         if (op == "call") { if (!st.GetActionNames().Contains(c["action"].Value)) return "no action '" + c["action"].Value + "'"; st.CallAction(c["action"].Value); return null; }
                         return SetParam(st, c["param"].Value, c["value"].Value) ? null : "param '" + c["param"].Value + "' not found or value not valid";
@@ -148,10 +176,12 @@ namespace VamPerf.PluginManager
                     {
                         string path = StudioRules.SavePath(c["file"].Value);
                         if (path == null) return "save only to a .json below Saves\\scene (relative, no '..')";
-                        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(Directory.GetCurrentDirectory(), path)));
+                        string full = Path.Combine(Directory.GetCurrentDirectory(), path);
+                        if (File.Exists(full)) return "not saved: '" + path + "' exists already (an existing scene is never replaced)";
+                        Directory.CreateDirectory(Path.GetDirectoryName(full));
                         sc.Save(path);
                         StartCoroutine(EndSaveScreenshot()); // VaM then waits for the user to take its thumbnail: take it now
-                        return null;
+                        return StudioRules.WholeScene(File.Exists(full) ? File.ReadAllText(full) : null) ? null : "not saved: VaM did not write '" + path + "' completely (see VaM's error log)"; // VaM only logs a failed save
                     }
                 case "shot":
                     {
@@ -246,12 +276,18 @@ namespace VamPerf.PluginManager
                 case "pluginRemove":
                     {
                         // atom "" = the scene's plugins (CoreControl's ScenePluginManager)
-                        MVRPluginManager pm = atom == null ? ManagerNamed("ScenePluginManager") : null;
-                        if (atom != null) foreach (var m in atom.GetComponentsInChildren<MVRPluginManager>(true)) if (m.containingAtom == atom) { pm = m; break; }
+                        MVRPluginManager pm = ManagerOf(atom);
                         if (pm == null) return "no plugin manager on '" + c["atom"].Value + "'";
-                        if (op == "pluginRemove") { pm.RemovePluginWithUID(c["key"].Value); return null; }
+                        if (op == "pluginRemove")
+                        {
+                            var old = HubPlugin(pm, c["key"].Value);
+                            if (old == null) return "'" + c["key"].Value + "' on '" + c["atom"].Value + "' is not a plugin VaM loaded from this scene: nothing removed (load the scene again to see the change)";
+                            pm.RemovePluginWithUID(old.uid);
+                            return null;
+                        }
                         if (!PluginCatalog.IsPluginFile(c["url"].Value)) return "url is not a plugin file under Custom/Scripts";
                         var p = pm.CreatePlugin();
+                        if (c["key"].Value.Length > 0) _hubPlugins.Add(pm, c["key"].Value, p);
                         p.pluginURLJSON.val = ResolveLatest(c["url"].Value);
                         return null;
                     }
@@ -352,8 +388,9 @@ namespace VamPerf.PluginManager
             yield return StartCoroutine(sc.AddAtomByType(type, id));
             var a = sc.GetAtomByUid(id);
             if (a == null) { Logger.LogWarning("PluginManager studio: atom '" + id + "' (" + type + ") was not added"); yield break; }
-            try { a.RestoreTransform(json); a.Restore(json); a.LateRestore(json); a.PostRestore(); }
+            try { a.RestoreTransform(json); a.RestoreParentAtom(json); a.Restore(json); a.LateRestore(json); a.PostRestore(); }
             catch (Exception e) { Logger.LogWarning("PluginManager studio: atom '" + id + "' added, restore failed: " + e.Message); }
+            RememberPlugins(ManagerOf(a));
             WriteState();
         }
 

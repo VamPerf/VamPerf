@@ -47,8 +47,7 @@ namespace VamPerf.SkinShader
             return null;
         }
 
-        // HiddenAtSwap: VaM's hide shader was on when we took the Person; ours went into VaM's hide entry instead of the material
-        private sealed class Snap { public Shader Shader, Ours; public int Queue; public string Keywords; public string Where; public DAZSkinV2 Skin; public int Index; public Atom Atom; public bool HiddenAtSwap, Smoothed; }
+        private sealed class Snap { public Shader Shader, Ours; public string Keywords; public string Where; public DAZSkinV2 Skin; public int Index; public Atom Atom; public bool Smoothed; }
         // a zone shows ours: its own target, or (a plain zone smoothed close up, v0.6) the tessellated twin
         // (the twin counts as ours on a plain zone also when it is not smoothed right now: VaM may have hidden the
         // zone while it was smoothed and put the twin back from its hide entry after the factor dropped)
@@ -307,9 +306,11 @@ namespace VamPerf.SkinShader
             var d = _smoothOn.Value ? System.AppDomain.CurrentDomain.GetData("VamPerf.Skin.Smooth") as Dictionary<string, float> : null;
             var skins = new HashSet<DAZSkinV2>();
             var ids = new HashSet<int>();
+            MaterialOptions[] opts = null; Atom optsOf = null;
             foreach (var kv in _swapped)
             {
                 var m = kv.Key; var s = kv.Value;
+                if (optsOf != s.Atom) { opts = null; optsOf = s.Atom; }
                 if (m == null || s.Ours != _shader || IsEye(s.Where.Substring(s.Where.LastIndexOf('/') + 1))) continue; // plain skin zones only
                 float f = 1f;
                 if (d == null || s.Atom == null || !d.TryGetValue(s.Atom.uid, out f)) f = 1f;
@@ -320,7 +321,7 @@ namespace VamPerf.SkinShader
                 if (!oursNow && m.shader != s.Shader && !_showStock && !_lowQuality && s.Atom != null)
                 {
                     // VaM hides the zone right now: its hide entry gets the shader of this state
-                    MaterialOptions[] opts = null; Dictionary<Material, Shader> dict;
+                    Dictionary<Material, Shader> dict;
                     var orig = HiddenOriginal(s.Atom, m, ref opts, out dict);
                     if (orig != null && (orig == _shader || orig == _tessShader)) dict[m] = OursFor(s);
                 }
@@ -330,6 +331,7 @@ namespace VamPerf.SkinShader
                 int q = m.renderQueue;
                 m.shader = target;
                 m.renderQueue = q;
+                SyncHideEntry(s.Atom, m, ref opts);
                 if (s.Skin != null) skins.Add(s.Skin);
             }
             foreach (var skin in skins) if (skin != null) skin.FlushBuffers(); // VaM binds the skinning buffers again
@@ -537,21 +539,21 @@ namespace VamPerf.SkinShader
                         {
                             _standDown[p.Key] = other;
                             bool ours = false;
-                            foreach (var s in _swapped.Values) if (s.Atom == p.Key) { ours = true; break; }
+                            if (skin != null) _decided.Remove(skin.GetInstanceID()); // this skin and every one we hand back: decided again when the plugin is gone
+                            foreach (var s in _swapped.Values) if (s.Atom == p.Key) { ours = true; if (s.Skin != null) _decided.Remove(s.Skin.GetInstanceID()); }
                             Logger.LogInfo("SkinShader: '" + p.Key.uid + "' runs " + other + " (it sets its own skin shader): VaM's skin, left to it");
                             if (ours) RestoreAll(other + " on " + p.Key.uid, p.Key);
                         }
                         else
                         {
                             _standDown.Remove(p.Key);
-                            if (skin != null) _decided.Remove(skin.GetInstanceID()); // decided again from what is on the skin now
                             Logger.LogInfo("SkinShader: '" + p.Key.uid + "' no longer runs " + was + ": decided again");
                         }
                     }
                 }
-                if (skin != null && _standDown.ContainsKey(p.Key)) _decided.Add(skin.GetInstanceID());
-                if (skin != null) Consider(p.Key, skin, now);
-                if (skin == null || !(_decided.Contains(skin.GetInstanceID()) || WaitedOut(skin.GetInstanceID(), now))) ready = false;
+                bool leftToIt = _standDown.ContainsKey(p.Key); // not "decided": a skin worn meanwhile gets its decision afterwards
+                if (skin != null && !leftToIt) Consider(p.Key, skin, now);
+                if (skin == null || !(leftToIt || _decided.Contains(skin.GetInstanceID()) || WaitedOut(skin.GetInstanceID(), now))) ready = false;
             }
             SetSkinReady(ready);
         }
@@ -644,6 +646,13 @@ namespace VamPerf.SkinShader
             return null;
         }
 
+        // after every shader we set on a shown zone: a later hide + show brings back this shader
+        private static void SyncHideEntry(Atom atom, Material m, ref MaterialOptions[] options)
+        {
+            var d = HideEntry(atom, m, ref options);
+            if (d != null) d[m] = m.shader;
+        }
+
         internal static Shader HiddenOriginal(Atom atom, Material m, ref MaterialOptions[] options, out Dictionary<Material, Shader> dict)
         {
             dict = null;
@@ -724,14 +733,15 @@ namespace VamPerf.SkinShader
                 if (_swapped.ContainsKey(m)) continue;
                 bool hidden = hideDicts[k] != null;
                 _vamShaderOf[m] = vamShaders[k];
-                _swapped[m] = new Snap { Shader = vamShaders[k], Ours = targets[k], Queue = m.renderQueue, Keywords = string.Join(" ", m.shaderKeywords),
-                    Where = atom.uid + "/" + names[i], Skin = skin, Index = i, Atom = atom, HiddenAtSwap = hidden };
+                _swapped[m] = new Snap { Shader = vamShaders[k], Ours = targets[k], Keywords = string.Join(" ", m.shaderKeywords),
+                    Where = atom.uid + "/" + names[i], Skin = skin, Index = i, Atom = atom };
                 if (targets[k] == _tessShader) { nTess++; LogTess(atom.uid + "/" + names[i], m); }
                 if (IsEye(names[i])) m.SetFloat(EyeId, names[i] == "Irises" ? 2f : 1f); // runtime copy only: no skin effects on the eyes
                 if (hidden) { hideDicts[k][m] = targets[k]; nHidden++; continue; } // VaM puts ours on when the zone is shown again
                 int q = m.renderQueue;
                 m.shader = _showStock || _lowQuality ? vamShaders[k] : targets[k]; // A/B showing stock, or shader quality below High: VaM's
                 m.renderQueue = q;
+                SyncHideEntry(atom, m, ref options);
             }
             // the skinning buffers bound to the materials do not survive a shader swap (chain tests 1-5: the zone drew nothing);
             // VaM binds them again after this, as after its own hide swap (DAZCharacterMaterialOptions.SetMaterialHide)
@@ -839,10 +849,11 @@ namespace VamPerf.SkinShader
                     if (s.Atom != null && HiddenOriginal(s.Atom, m, ref opts, out hd) != null) hidden++; else foreign++;
                     continue;
                 }
+                int q = m.renderQueue; // the current one: VaM's Render Queue slider may have changed it since the swap
                 m.shader = s.Shader;
-                if (!s.HiddenAtSwap) m.renderQueue = s.Queue; // (hidden at the swap: the queue read then may be the hide shader's)
+                m.renderQueue = q;
                 string kw = string.Join(" ", m.shaderKeywords);
-                if (m.shader == s.Shader && (s.HiddenAtSwap || m.renderQueue == s.Queue) && kw == s.Keywords) ok++;
+                if (m.shader == s.Shader && m.renderQueue == q && kw == s.Keywords) ok++;
                 else { bad++; Logger.LogError("SkinShader: restore MISMATCH on " + s.Where + ": shader " + m.shader.name + " queue " + m.renderQueue + " keywords [" + kw + "]"); }
             }
             // VaM's hide feature remembers "the shader before hiding" per material: if that is ours, make it VaM's again
@@ -872,24 +883,28 @@ namespace VamPerf.SkinShader
         {
             var skins = new HashSet<DAZSkinV2>();
             int n = 0, bad = 0, left = 0;
+            MaterialOptions[] opts = null; Atom optsOf = null;
             foreach (var kv in _swapped)
             {
                 var m = kv.Key; var s = kv.Value;
+                if (optsOf != s.Atom) { opts = null; optsOf = s.Atom; }
                 if (m == null) continue;
                 if (!IsOurs(m, s) && m.shader != s.Shader)
                 {
                     // hidden by VaM right now: VaM puts the shader in its hide entry back when it shows the zone again, so that entry
                     // gets the shader of this switch (the zone came back with the other shader than the rest)
                     left++;
-                    if (s.Atom != null) { MaterialOptions[] opts = null; Dictionary<Material, Shader> dict; if (HiddenOriginal(s.Atom, m, ref opts, out dict) != null) dict[m] = stock ? s.Shader : OursFor(s); }
+                    if (s.Atom != null) { Dictionary<Material, Shader> dict; if (HiddenOriginal(s.Atom, m, ref opts, out dict) != null) dict[m] = stock ? s.Shader : OursFor(s); }
                     continue;
                 }
+                int q = m.renderQueue; // the current one, as RestoreAll
                 m.shader = stock ? s.Shader : OursFor(s);
-                if (!s.HiddenAtSwap) m.renderQueue = s.Queue; // (hidden at the swap: the queue read then may be the hide shader's)
+                m.renderQueue = q;
+                SyncHideEntry(s.Atom, m, ref opts);
                 if (s.Skin != null) skins.Add(s.Skin);
                 n++;
-                // self-check, as RestoreAll: stock = exactly VaM's snapshot (shader, queue, keywords)
-                if (stock && (m.shader != s.Shader || (!s.HiddenAtSwap && m.renderQueue != s.Queue) || string.Join(" ", m.shaderKeywords) != s.Keywords))
+                // self-check, as RestoreAll: stock = VaM's snapshot (shader, keywords), the queue kept
+                if (stock && (m.shader != s.Shader || m.renderQueue != q || string.Join(" ", m.shaderKeywords) != s.Keywords))
                 { bad++; Logger.LogError("SkinShader: A/B mismatch on " + s.Where + ": shader " + m.shader.name + " queue " + m.renderQueue); }
             }
             foreach (var skin in skins) if (skin != null) skin.FlushBuffers();
